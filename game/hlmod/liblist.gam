@@ -1,0 +1,10 @@
+// Half-Life mod layer (own file, not a copy of Valve's liblist.gam).
+// Everything not present in this gamedir is served from "valve".
+game "Half-Life (mod)"
+startmap "c0a0"
+trainmap "t0a0"
+mpentity "info_player_deathmatch"
+gamedll "dlls\hl.dll"
+fallback_dir "valve"
+// TODO(steam-vanilla): compare against the keys in valve\liblist.gam (gamedll_linux,
+// clientdll, secure, type, ...) and verify -game hlmod + fallback_dir behaviour.
