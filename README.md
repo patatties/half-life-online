@@ -2,7 +2,7 @@
 
 Half-Life modernisering (mod-laag bovenop vanilla) voor TwoFly. Basis is de Steam-build (AppID 70, protocol 48), alleen Half-Life (`valve`).
 
-**Status: fase 1, skelet (v0.1.0).** Er is nog geen echte functionaliteit in de game zelf; dit is de launcher, de hook-DLL, de updater en de bouwstraat. Ontwerp en open punten: [docs/design.md](docs/design.md).
+**Status: fase 1 (v0.1.0).** De launcher start de Steam-`hl.exe` met de eigen gamemap `hlmod`, de hook legt een bestandslaag over de HL-map (alles wat de game schrijft gaat naar My Games) en het versienummer staat in het hoofdmenu. Getest op de Steam-build 15961492 (protocol 48). Ontwerp en open punten: [docs/design.md](docs/design.md).
 
 **Deze repo bevat geen bestanden van Valve of Half-Life** (geen `.wad`, `.mdl`, `.res`, `.dll` van de game). Het versie-item in het hoofdmenu wordt tijdens het starten gemaakt uit het eigen `GameMenu.res` van de speler.
 
@@ -11,11 +11,11 @@ Half-Life modernisering (mod-laag bovenop vanilla) voor TwoFly. Basis is de Stea
 | Map | Wat |
 |---|---|
 | `src/launcher/` | `hlmod.exe`: zoekt Half-Life, werkt zichzelf bij, start `hl.exe -game hlmod` en injecteert de hook |
-| `src/hook/` | `hlmod_hook.dll`: logging, IAT-hooks (testmodus), plaatshouders voor latere hooks |
+| `src/hook/` | `hlmod_hook.dll`: bestandslaag + register naar My Games, testmodus-bewaking (geen focus, geen muis/toetsenbord, geen geluid) |
 | `src/core/` | pure hulpcode (semver, checksums, SHA-256, JSON, VDF, GameMenu, pad-mapping) + logging |
 | `game/hlmod/` | de gamemap (`liblist.gam`, `fallback_dir "valve"`) |
 | `tests/` | unit-tests, hook-smoketest, e2e-test van de updater (lokale nep-API) |
-| `twofly.json` | manifest voor TwoFly (hashes van de vanilla zijn nog TODO) |
+| `twofly.json` | manifest voor TwoFly (met de vanilla-hashes van de Steam-build) |
 
 ## Bouwen
 
@@ -35,9 +35,11 @@ Uitvoer in `..\work\build\` (`stage\` = de mod-structuur, `out\half-life-online-
 hlmod.exe [--hl-dir <map met hl.exe>] [--windowed|--borderless|--fullscreen] [--width N --height N]
           [--no-update] [--dry-run] [-- <extra hl.exe-opties>]
 hlmod.exe --test --windowed --mute --no-input-capture   # testmodus
+hlmod.exe --test --quit-after 25 --capture menu.bmp     # testrun: na 25 s sluiten, alleen het spelvenster vastleggen
 ```
 
 - Zonder `--hl-dir` zoekt hij Half-Life via Steam (register + `libraryfolders.vdf`).
-- `--test` (impliceert `--windowed --mute --no-input-capture`): `-windowed -width 1280 -height 720 -nosound -nojoy -condebug +m_rawinput 0`, venster niet-activerend, eigen map `My Games\Half-Life-test\`, en de hook maakt `ClipCursor`, `SetCursorPos` en `SetForegroundWindow` een no-op.
+- Steam moet draaien (AppID 70 in bezit). De launcher geeft altijd `-steam` mee, anders geeft `hl.exe` de start door aan Steam.
+- `--test` (impliceert `--windowed --mute --no-input-capture`): `-windowed -width 1280 -height 720 -nosound -nojoy -novid -condebug -nomousegrab +m_rawinput 0`, eigen map `My Games\Half-Life-test\`; het venster krijgt nooit focus en blijft achter andere vensters, muis/toetsenbord worden niet gepakt, audio wordt gedempt. Details: [docs/design.md](docs/design.md#testmodus-agentsmd-sectie-8).
 - `--no-update` of `HLMOD_NO_UPDATE=1`: geen update-controle. `--dry-run` toont alleen de opdrachtregel en start niets.
-- Logs, config, saves en cache staan in `Documenten\My Games\Half-Life\` (pad via `SHGetKnownFolderPath`); niets naast de exe.
+- Logs, config, saves, cache en het register (`config\registry.hiv`) staan in `Documenten\My Games\Half-Life\` (pad via `SHGetKnownFolderPath`); niets naast de exe en niets in de Half-Life-map.
