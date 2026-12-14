@@ -23,7 +23,7 @@
 #include "hlmod_core.h"
 #include "hook.h"
 
-static wchar_t g_hldir[MAX_PATH], g_modroot[MAX_PATH], g_menu[MAX_PATH], g_hive[MAX_PATH], g_mygames[MAX_PATH];
+static wchar_t g_hldir[MAX_PATH], g_modroot[MAX_PATH], g_menu[MAX_PATH], g_hive[MAX_PATH], g_mygames[MAX_PATH], g_usercfg[MAX_PATH];
 static int g_test;
 static volatile LONG g_logged;
 
@@ -93,6 +93,7 @@ static const char *map_path(const char *p, char *buf, size_t cap, const char *wh
     c.hldir = g_hldir;
     c.modroot = g_modroot;
     c.menu = g_menu;
+    c.usercfg = g_usercfg;
     c.mygames = g_mygames;
     if (!hl_vfs_map(full, &c, write, path_exists, out, 1024)) {
         if (write && hl_path_under(full, g_hldir))
@@ -175,6 +176,7 @@ static const wchar_t *map_pathw(const wchar_t *p, wchar_t *buf, size_t cap, cons
     c.hldir = g_hldir;
     c.modroot = g_modroot;
     c.menu = g_menu;
+    c.usercfg = g_usercfg;
     c.mygames = g_mygames;
     if (!hl_vfs_map(full, &c, write, path_exists, buf, cap)) {
         if (write && hl_path_under(full, g_hldir))
@@ -329,6 +331,7 @@ void hl_vfs_init(const wchar_t *hldir, const wchar_t *modroot, const wchar_t *me
     }
     if (modroot) wcsncpy(g_modroot, modroot, MAX_PATH - 1);
     if (menu) wcsncpy(g_menu, menu, MAX_PATH - 1);
+    if (!GetEnvironmentVariableW(L"HLMOD_USERCFG", g_usercfg, MAX_PATH)) g_usercfg[0] = 0;
     if (mygames) wcsncpy(g_mygames, mygames, MAX_PATH - 1);
     if (mygames && *mygames) _snwprintf(g_hive, MAX_PATH, L"%ls\\config\\registry.hiv", mygames);
     if (crt) {

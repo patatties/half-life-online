@@ -420,6 +420,11 @@ int hl_vfs_map(const wchar_t *full, const hl_vfs_cfg *cfg, int write,
             wcscpy(out, cfg->menu);
             return 1;
         }
+        if (!write && cfg->usercfg && *cfg->usercfg && _wcsicmp(sub, L"userconfig.cfg") == 0) {
+            if (wcslen(cfg->usercfg) + 1 > out_cap) return 0;
+            wcscpy(out, cfg->usercfg);
+            return 1;
+        }
         if (cfg->mygames && *cfg->mygames && (r = component_prefix(sub, L"SAVE")) != NULL)
             return join(out, out_cap, cfg->mygames, L"\\saves", r);
     }
@@ -437,4 +442,146 @@ int hl_vfs_map(const wchar_t *full, const hl_vfs_cfg *cfg, int write,
     if ((r = component_prefix(rest, L"hlmod")) != NULL && cfg->modroot && *cfg->modroot)
         return join(out, out_cap, cfg->modroot, L"\\hlmod", r);
     return 0;
+}
+
+/* --------------------------------------------- launcher.json settings -- */
+
+void hl_settings_default(hl_settings *s)
+{
+    memset(s, 0, sizeof *s);
+    strcpy(s->mode, "borderless");
+    s->vsync = -1;
+}
+
+static int valid_mode(const char *m)
+{
+    return !strcmp(m, "windowed") || !strcmp(m, "borderless") || !strcmp(m, "fullscreen");
+}
+
+/* Finds "key": <int> at any depth (flat file, keys are unique). */
+static int int_after_key(const char *json, const char *key, int *out)
+{
+    const char *p = strstr(json, key);
+    long v;
+    char *end;
+    if (!p) return 0;
+    p += strlen(key);
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p != ':') return 0;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    v = strtol(p, &end, 10);
+    if (end == p || v < -1000000 || v > 1000000) return 0;
+    *out = (int)v;
+    return 1;
+}
+
+int hl_settings_parse(const char *json, hl_settings *s)
+{
+    char mode[32];
+    int v, n = 0;
+    if (!json) return 0;
+    if (string_after_key(json, "\"mode\"", mode, sizeof mode) && valid_mode(mode)) { strcpy(s->mode, mode); n++; }
+    if (int_after_key(json, "\"width\"", &v) && v >= 0 && v <= 16384) { s->width = v; n++; }
+    if (int_after_key(json, "\"height\"", &v) && v >= 0 && v <= 16384) { s->height = v; n++; }
+    if (int_after_key(json, "\"fps_max\"", &v) && v >= 0 && v <= 1000) { s->fps_max = v; n++; }
+    if (int_after_key(json, "\"hud_scale\"", &v) && v >= 0 && v <= 8) { s->hud_scale = v; n++; }
+    if (int_after_key(json, "\"vsync\"", &v) && v >= -1 && v <= 1) { s->vsync = v; n++; }
+    if ((s->width == 0) != (s->height == 0)) s->width = s->height = 0; /* both or neither */
+    return n;
+}
+
+int hl_settings_format(const hl_settings *s, char *out, size_t cap)
+{
+    int n = snprintf(out, cap,
+                     "{\n  \"mode\": \"%s\",\n  \"width\": %d,\n  \"height\": %d,\n  \"fps_max\": %d,\n"
+                     "  \"hud_scale\": %d,\n  \"vsync\": %d\n}\n",
+                     s->mode, s->width, s->height, s->fps_max, s->hud_scale, s->vsync);
+    return n > 0 && (size_t)n < cap;
+}
+
+int hl_hud_scale_auto(int width, int height)
+{
+    int want = height / 540, native, s;
+    /* Steam client.dll (2023) already picks a sprite set by size (SDK cl_dll/hud.cpp):
+     * 2560-set (4x) above 2560x1600, 1280-set (2x) from 1280 wide and above 720 high. */
+    if (width > 2560 && height > 1600) native = 4;
+    else if (width >= 1280 && height > 720) native = 2;
+    else native = 1;
+    s = want / native;
+    return s < 1 ? 1 : s > 8 ? 8 : s;
+}
+
+int hl_video_args(const hl_settings *s, int test, int desk_w, int desk_h, wchar_t *out, size_t cap)
+{
+    int w = s->width, h = s->height, n;
+    const wchar_t *mode;
+    if (test) {                       /* AGENTS 8: tests are never fullscreen */
+        mode = test == 2 ? L" -windowed -noborder" : L" -windowed";
+        if (!w) { w = 1280; h = 720; }
+    } else if (!strcmp(s->mode, "windowed")) {
+        mode = L" -windowed";
+    } else if (!strcmp(s->mode, "fullscreen")) {
+        mode = L" -fullscreen";
+        if (!w) { w = desk_w; h = desk_h; }
+    } else {                          /* borderless = window without border at desktop size */
+        mode = L" -windowed -noborder";
+        if (!w) { w = desk_w; h = desk_h; }
+    }
+    {
+        wchar_t b[256], t[64];
+        wcscpy(b, mode);
+        if (w > 0 && h > 0) {
+            /* -forceres: otherwise the engine snaps a window size to the nearest display
+             * mode (1280x548 became 1280x1024 in a test) */
+            _snwprintf(t, 64, L" -width %d -height %d%ls", w, h, wcsstr(mode, L"-windowed") ? L" -forceres" : L"");
+            wcscat(b, t);
+        }
+        n = (int)wcslen(b);
+        if ((size_t)n >= cap) return 0;
+        wcscpy(out, b);
+    }
+    return 1;
+}
+
+int hl_script_line(const char *line, int *from_level, double *t, char *cmd, size_t cap)
+{
+    char *end;
+    size_t n;
+    while (*line == ' ' || *line == '\t') line++;
+    if (!*line || *line == '#' || *line == '\r' || *line == '\n') return 0;
+    *from_level = 0;
+    if (*line == 'L' || *line == 'l') { *from_level = 1; line++; }
+    *t = strtod(line, &end);
+    if (end == line || *t < 0 || (*end != ' ' && *end != '\t')) return 0;
+    line = end;
+    while (*line == ' ' || *line == '\t') line++;
+    n = strcspn(line, "\r\n");
+    while (n && (line[n - 1] == ' ' || line[n - 1] == '\t')) n--;
+    if (!n || n + 1 >= cap) return 0;
+    memcpy(cmd, line, n);
+    cmd[n] = 0;
+    return 1;
+}
+
+int hl_settings_cfg(const hl_settings *s, int refresh, const char *user, char *out, size_t cap)
+{
+    int fps = s->fps_max, n;
+    if (!fps) fps = refresh >= 60 ? refresh : 60;
+    if (fps > 1000) fps = 1000;
+    n = snprintf(out, cap,
+                 "// generated by hlmod.exe from config\\launcher.json at every start - do not edit\n"
+                 "// (the engine runs this file after config.cfg, so these values win)\n"
+                 "fps_override 1\nfps_max %d\n", fps);
+    if (n < 0 || (size_t)n >= cap) return 0;
+    if (s->vsync >= 0) {
+        int m = snprintf(out + n, cap - n, "gl_vsync %d\n", s->vsync);
+        if (m < 0 || (size_t)(n + m) >= cap) return 0;
+        n += m;
+    }
+    if (user && *user) {
+        int m = snprintf(out + n, cap - n, "// your own lines (config\\userconfig.cfg):\n%s\n", user);
+        if (m < 0 || (size_t)(n + m) >= cap) return 0;
+    }
+    return 1;
 }

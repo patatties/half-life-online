@@ -64,6 +64,7 @@ int hl_vfs_rewrite(const wchar_t *path, const wchar_t *hldir,
  * full: absolute, canonical path (GetFullPathNameW) as the game uses it.
  * Rules, first match wins (rest = path below hldir):
  *   hlmod\resource\GameMenu.res      -> menu (if set)
+ *   hlmod\userconfig.cfg (read)       -> usercfg (if set)
  *   hlmod\SAVE[\...]                 -> <mygames>\saves[\...]
  *   qconsole.log                     -> <mygames>\logs\qconsole.log
  *   platform\config[\...]            -> <mygames>\config\platform[\...]
@@ -76,6 +77,7 @@ int hl_vfs_rewrite(const wchar_t *path, const wchar_t *hldir,
  * Returns 1 and fills out if the path changed, else 0 (use the original). */
 typedef struct {
     const wchar_t *hldir, *modroot, *menu, *mygames;
+    const wchar_t *usercfg; /* if set: reads of hlmod\userconfig.cfg go here (launcher settings) */
 } hl_vfs_cfg;
 int hl_vfs_map(const wchar_t *full, const hl_vfs_cfg *cfg, int write,
                int (*exists)(const wchar_t *path), wchar_t *out, size_t out_cap);
@@ -88,6 +90,42 @@ int hl_path_under(const wchar_t *path, const wchar_t *dir);
  * Software\Valve\Half-Life or below it. Those keys are redirected to the
  * mod's own hive in My Games, so the user's real HL settings are not touched. */
 int hl_reg_is_halflife(const char *subkey);
+
+/* ---- launcher settings: My Games\Half-Life\config\launcher.json ----
+ * mode:      "windowed" | "borderless" | "fullscreen" (default borderless)
+ * width/height: 0 = desktop resolution (windowed: the engine's own setting)
+ * fps_max:   0 = monitor refresh rate, 1..1000 (1000 = effectively uncapped)
+ * hud_scale: 0 = auto (hl_hud_scale_auto), 1 = off, n = integer factor
+ * vsync:     -1 = leave the engine setting, 0 = off, 1 = on */
+typedef struct {
+    char mode[16];
+    int width, height, fps_max, hud_scale, vsync;
+} hl_settings;
+void hl_settings_default(hl_settings *s);
+/* Overrides fields found in json (invalid values are ignored); returns #fields taken. */
+int hl_settings_parse(const char *json, hl_settings *s);
+/* Writes the settings as JSON; returns 1 if it fit. */
+int hl_settings_format(const hl_settings *s, char *out, size_t cap);
+/* Extra HUD factor on top of the sprite set the Steam client.dll picks itself
+ * (640/1280/2560 sets): aims at about h/540 times the 640-set size. 1 up to 4K,
+ * 2 at 8K. */
+int hl_hud_scale_auto(int width, int height);
+/* Engine options for the settings: mode (-windowed [-noborder] | -fullscreen) and
+ * -width/-height (0 -> desktop size, except windowed; plus -forceres when windowed,
+ * else the engine snaps the size to a display mode). test 1: always windowed,
+ * 1280x720 unless set; test 2: the same without border (borderless check).
+ * Writes a string starting with a space; 1 if it fit. */
+int hl_video_args(const hl_settings *s, int test, int desk_w, int desk_h, wchar_t *out, size_t cap);
+/* Text of the generated userconfig.cfg (the engine execs it after config.cfg, so
+ * cvars from the command line would be overwritten but these are not):
+ * fps_override 1, fps_max (0 -> refresh, at least 60), gl_vsync if set, then the
+ * user's own lines (may be NULL). 1 if it fit. */
+int hl_settings_cfg(const hl_settings *s, int refresh, const char *user, char *out, size_t cap);
+
+/* Test script line (HLMOD_TEST_SCRIPT): "[L]<seconds> <console command>".
+ * Without L the time counts from the first frame, with L from the first frame
+ * with a map loaded. '#' = comment. Returns 1 for a command line. */
+int hl_script_line(const char *line, int *from_level, double *t, char *cmd, size_t cap);
 
 #ifdef __cplusplus
 }

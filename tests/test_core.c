@@ -188,10 +188,15 @@ static int fake_exists(const wchar_t *p) { return wcsstr(p, L"\\game\\hlmod\\con
 static void test_vfs_map(void)
 {
     wchar_t o[MAX_PATH];
-    hl_vfs_cfg c = { L"D:\\HL", L"C:\\Mod", L"C:\\MG\\cache\\generated\\GameMenu.res", L"C:\\MG" };
+    hl_vfs_cfg c = { L"D:\\HL", L"C:\\Mod", L"C:\\MG\\cache\\generated\\GameMenu.res", L"C:\\MG", NULL };
     CHECK(hl_vfs_map(L"D:\\HL\\hlmod\\liblist.gam", &c, 0, fake_exists, o, MAX_PATH) && !wcscmp(o, L"C:\\Mod\\hlmod\\liblist.gam"));
     CHECK(hl_vfs_map(L"d:/hl/hlmod", &c, 0, fake_exists, o, MAX_PATH) && !wcscmp(o, L"C:\\Mod\\hlmod"));
     CHECK(hl_vfs_map(L"D:\\HL\\hlmod\\resource\\gamemenu.res", &c, 0, fake_exists, o, MAX_PATH) && !wcscmp(o, c.menu));
+    c.usercfg = L"C:\\MG\\cache\\generated\\userconfig.cfg";
+    CHECK(hl_vfs_map(L"D:\\HL\\hlmod\\UserConfig.cfg", &c, 0, fake_exists, o, MAX_PATH) && !wcscmp(o, c.usercfg));
+    CHECK(hl_vfs_map(L"D:\\HL\\hlmod\\userconfig.cfg", &c, 1, fake_exists, o, MAX_PATH) && !wcscmp(o, L"C:\\MG\\game\\hlmod\\userconfig.cfg"));
+    CHECK(hl_vfs_map(L"D:\\HL\\valve\\userconfig.cfg", &c, 0, fake_exists, o, MAX_PATH) == 0);
+    c.usercfg = NULL;
     CHECK(hl_vfs_map(L"D:\\HL\\hlmod\\SAVE\\quick.sav", &c, 1, fake_exists, o, MAX_PATH) && !wcscmp(o, L"C:\\MG\\saves\\quick.sav"));
     CHECK(hl_vfs_map(L"D:\\HL\\hlmod\\SAVE", &c, 0, fake_exists, o, MAX_PATH) && !wcscmp(o, L"C:\\MG\\saves"));
     CHECK(hl_vfs_map(L"D:\\HL\\qconsole.log", &c, 1, fake_exists, o, MAX_PATH) && !wcscmp(o, L"C:\\MG\\logs\\qconsole.log"));
@@ -228,6 +233,71 @@ static void test_iat(void)
     CHECK(n >= 1 && GetTickCount() != 1234);
 }
 
+static void test_settings(void)
+{
+    hl_settings s;
+    wchar_t a[512];
+    char buf[512];
+    double t;
+    int lvl;
+    char cmd[64];
+    hl_settings_default(&s);
+    CHECK(!strcmp(s.mode, "borderless") && s.width == 0 && s.vsync == -1 && s.hud_scale == 0);
+    CHECK(hl_settings_parse("{ \"mode\": \"windowed\", \"width\": 2560, \"height\": 1080, \"fps_max\": 144, \"hud_scale\": 2, \"vsync\": 0 }", &s) == 6);
+    CHECK(!strcmp(s.mode, "windowed") && s.width == 2560 && s.height == 1080 && s.fps_max == 144 && s.hud_scale == 2 && s.vsync == 0);
+    CHECK(hl_settings_parse("{\"mode\":\"kiosk\",\"fps_max\":5000,\"hud_scale\":-3}", &s) == 0); /* invalid: ignored */
+    CHECK(!strcmp(s.mode, "windowed") && s.fps_max == 144 && s.hud_scale == 2);
+    hl_settings_default(&s);
+    CHECK(hl_settings_parse("{\"width\":1920}", &s) == 1 && s.width == 0 && s.height == 0); /* only one of the two */
+    CHECK(hl_settings_parse(NULL, &s) == 0);
+    hl_settings_default(&s);
+    s.width = 3440; s.height = 1440; s.fps_max = 240;
+    CHECK(hl_settings_format(&s, buf, sizeof buf));
+    { hl_settings r; hl_settings_default(&r); strcpy(r.mode, "fullscreen");
+      CHECK(hl_settings_parse(buf, &r) == 6 && !memcmp(&r, &s, sizeof r)); }
+    CHECK(!hl_settings_format(&s, buf, 10));
+
+    CHECK(hl_hud_scale_auto(1280, 720) == 1 && hl_hud_scale_auto(1920, 1080) == 1 && hl_hud_scale_auto(2560, 1440) == 1 &&
+          hl_hud_scale_auto(3440, 1440) == 1 && hl_hud_scale_auto(5120, 1440) == 1 && hl_hud_scale_auto(3840, 2160) == 1);
+    CHECK(hl_hud_scale_auto(7680, 4320) == 2 && hl_hud_scale_auto(1280, 1440) == 1 && hl_hud_scale_auto(800, 1080) == 2);
+    CHECK(hl_hud_scale_auto(640, 300) == 1 && hl_hud_scale_auto(100000, 100000) == 8);
+
+    hl_settings_default(&s);
+    CHECK(hl_video_args(&s, 0, 3440, 1440, a, 512));
+    CHECK(!wcscmp(a, L" -windowed -noborder -width 3440 -height 1440 -forceres"));
+    strcpy(s.mode, "fullscreen"); s.fps_max = 1000; s.vsync = 0;
+    CHECK(hl_video_args(&s, 0, 1920, 1080, a, 512));
+    CHECK(!wcscmp(a, L" -fullscreen -width 1920 -height 1080"));
+    strcpy(s.mode, "windowed"); s.fps_max = 0; s.vsync = -1;
+    CHECK(hl_video_args(&s, 0, 1920, 1080, a, 512) && !wcscmp(a, L" -windowed"));
+    strcpy(s.mode, "fullscreen"); s.width = 1280; s.height = 548;
+    CHECK(hl_video_args(&s, 1, 1920, 1080, a, 512)); /* test: never fullscreen */
+    CHECK(!wcscmp(a, L" -windowed -width 1280 -height 548 -forceres"));
+    s.width = s.height = 0;
+    CHECK(hl_video_args(&s, 1, 1920, 1080, a, 512) && wcsstr(a, L"-width 1280 -height 720"));
+    CHECK(!hl_video_args(&s, 1, 1920, 1080, a, 12));
+    CHECK(hl_video_args(&s, 2, 1920, 1080, a, 512) && !wcsncmp(a, L" -windowed -noborder -width 1280 -height 720", 44));
+    {
+        char c[512];
+        hl_settings_default(&s);
+        CHECK(hl_settings_cfg(&s, 144, NULL, c, sizeof c) && strstr(c, "\nfps_override 1\nfps_max 144\n") && !strstr(c, "gl_vsync"));
+        s.fps_max = 1000; s.vsync = 0;
+        CHECK(hl_settings_cfg(&s, 60, "bind f5 snapshot", c, sizeof c) && strstr(c, "fps_max 1000\ngl_vsync 0\n") &&
+              strstr(c, "bind f5 snapshot\n"));
+        s.fps_max = 0;
+        CHECK(hl_settings_cfg(&s, 30, "", c, sizeof c) && strstr(c, "fps_max 60\n"));
+        CHECK(!hl_settings_cfg(&s, 60, NULL, c, 40));
+    }
+
+    CHECK(hl_script_line("2.5 +jump\r\n", &lvl, &t, cmd, sizeof cmd) && !lvl && t == 2.5 && !strcmp(cmd, "+jump"));
+    CHECK(hl_script_line("  L10 map c1a0 ", &lvl, &t, cmd, sizeof cmd) && lvl && t == 10 && !strcmp(cmd, "map c1a0"));
+    CHECK(!hl_script_line("# comment", &lvl, &t, cmd, sizeof cmd));
+    CHECK(!hl_script_line("", &lvl, &t, cmd, sizeof cmd));
+    CHECK(!hl_script_line("x +jump", &lvl, &t, cmd, sizeof cmd));
+    CHECK(!hl_script_line("3", &lvl, &t, cmd, sizeof cmd));
+    CHECK(!hl_script_line("-1 quit", &lvl, &t, cmd, sizeof cmd));
+}
+
 int main(void)
 {
     test_semver();
@@ -240,6 +310,7 @@ int main(void)
     test_paths();
     test_vfs_map();
     test_iat();
+    test_settings();
     printf("%d checks, %d failed\n", g_run, g_fail);
     return g_fail ? 1 : 0;
 }
