@@ -168,14 +168,15 @@ static int hook_loader(HMODULE m);
 static void hook_module(HMODULE m)
 {
     wchar_t name[MAX_PATH];
-    int v = 0, i = 0, a = 0, l;
+    int v = 0, i = 0, a = 0, e = 0, l;
     if (!GetModuleFileNameW(m, name, MAX_PATH)) return;
     if (m != GetModuleHandleW(NULL) && !hl_path_under(name, g_hldir)) return; /* system DLL etc. */
     l = hook_loader(m);
     v = hl_vfs_hook_module(m);
+    e = hl_engine_hook_module(m);
     if (g_test || g_no_input) i = hook_input(m);
     if (g_mute) a = hook_audio(m);
-    if (l || v || i || a) hl_log("hook: %s: loader %d, file/reg %d, input %d, audio %d", hl_u8(name), l, v, i, a);
+    if (l || v || i || a || e) hl_log("hook: %s: loader %d, file/reg %d, input %d, audio %d, engine %d", hl_u8(name), l, v, i, a, e);
 }
 
 static void hook_new_modules(void)
@@ -227,6 +228,22 @@ static DWORD WINAPI scan_thread(LPVOID arg)
     }
 }
 
+/* DPI: hl.exe has no manifest. Per-monitor v2 before the engine makes its window,
+ * so -width/-height are real pixels and Windows does not blur-scale the game. */
+static void set_dpi_awareness(void)
+{
+    BOOL (WINAPI *f)(DPI_AWARENESS_CONTEXT) =
+        (void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext");
+    DPI_AWARENESS_CONTEXT (WINAPI *gt)(void) =
+        (void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetThreadDpiAwarenessContext");
+    DPI_AWARENESS (WINAPI *ga)(DPI_AWARENESS_CONTEXT) =
+        (void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetAwarenessFromDpiAwarenessContext");
+    if (!f) { hl_log("dpi: SetProcessDpiAwarenessContext not available"); return; }
+    if (gt && ga) hl_log("dpi: awareness before: %d (0 unaware, 1 system, 2 per monitor)", (int)ga(gt()));
+    if (f(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) hl_log("dpi: process set to per-monitor v2");
+    else hl_log("dpi: awareness was already set for this process (%lu); the window log shows which", GetLastError());
+}
+
 static void get_env(const wchar_t *name, wchar_t *out, DWORD cap)
 {
     if (GetEnvironmentVariableW(name, out, cap) == 0) out[0] = 0;
@@ -264,7 +281,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         u32 = LoadLibraryW(L"user32.dll"); /* hl.exe imports it, so this only bumps the refcount */
         o_ShowWindow = (void *)GetProcAddress(u32, "ShowWindow");
         o_SetWindowPos = (void *)GetProcAddress(u32, "SetWindowPos");
+        set_dpi_awareness();
         hl_vfs_init(g_hldir, g_modroot, g_menu, g_mygames, g_test);
+        hl_engine_init(g_test, g_mygames);
 
         /* Only the main exe here: patching an IAT is safe under the loader lock,
          * enumerating/hooking the rest happens from LoadLibrary or the thread. */
