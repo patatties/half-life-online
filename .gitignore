@@ -1,0 +1,15 @@
+# Build output (build.ps1 builds into ..\work\build; this is a safety net)
+build/
+dist/
+*.o
+*.obj
+*.exe
+*.dll
+*.zip
+*.old
+# Never vanilla (Valve) files in this repo
+*.wad
+*.mdl
+*.bsp
+*.spr
+*.res
