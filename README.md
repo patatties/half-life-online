@@ -43,3 +43,7 @@ hlmod.exe --test --quit-after 25 --capture menu.bmp     # testrun: na 25 s sluit
 - `--test` (impliceert `--windowed --mute --no-input-capture`): `-windowed -width 1280 -height 720 -nosound -nojoy -novid -condebug -nomousegrab +m_rawinput 0`, eigen map `My Games\Half-Life-test\`; het venster krijgt nooit focus en blijft achter andere vensters, muis/toetsenbord worden niet gepakt, audio wordt gedempt. Details: [docs/design.md](docs/design.md#testmodus-agentsmd-sectie-8).
 - `--no-update` of `HLMOD_NO_UPDATE=1`: geen update-controle. `--dry-run` toont alleen de opdrachtregel en start niets.
 - Logs, config, saves, cache en het register (`config\registry.hiv`) staan in `Documenten\My Games\Half-Life\` (pad via `SHGetKnownFolderPath`); niets naast de exe en niets in de Half-Life-map.
+
+## Licentie
+
+De code in deze repo valt onder de MIT-licentie (zie `LICENSE`). Half-Life zelf en alle bestanden van Valve vallen daar niet onder en zitten niet in deze repo; je hebt je eigen Steam-kopie van Half-Life nodig.
