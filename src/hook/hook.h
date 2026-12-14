@@ -11,8 +11,14 @@ int hl_iat_hook(HMODULE mod, const char *dll, const char *func, void *repl, void
  * "mov edi,edi" (8B FF) and have 5 bytes of padding before them, as most
  * x86 Windows system DLLs do): writes "jmp rel32" into the padding and
  * "jmp short -7" over the mov. *tramp = target+2 = call the original.
- * Returns 1 on success. UNTESTED against real targets until a Steam-vanilla
- * is available (see TODO in dllmain.c). x86 only. */
+ * Returns 1 on success. Untested against real targets; not used yet (the IAT
+ * hooks cover fase 1). x86 only. */
 int hl_inline_hook(void *target, void *detour, void **tramp);
+
+/* vfs.c: file layer + registry redirect */
+void hl_vfs_init(const wchar_t *hldir, const wchar_t *modroot, const wchar_t *menu,
+                 const wchar_t *mygames, int test);
+/* Installs the file + registry IAT hooks in one module; returns #slots patched. */
+int hl_vfs_hook_module(HMODULE m);
 
 #endif

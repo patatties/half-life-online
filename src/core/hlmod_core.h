@@ -60,6 +60,35 @@ int hl_vfs_rewrite(const wchar_t *path, const wchar_t *hldir,
                    const wchar_t *modroot, const wchar_t *menu_override,
                    wchar_t *out, size_t out_cap);
 
+/* ---- VFS, full layer (fase 1): vanilla read-only, all writes to My Games ----
+ * full: absolute, canonical path (GetFullPathNameW) as the game uses it.
+ * Rules, first match wins (rest = path below hldir):
+ *   hlmod\resource\GameMenu.res      -> menu (if set)
+ *   hlmod\SAVE[\...]                 -> <mygames>\saves[\...]
+ *   qconsole.log                     -> <mygames>\logs\qconsole.log
+ *   platform\config[\...]            -> <mygames>\config\platform[\...]
+ *   anything else below hldir        -> overlay <mygames>\game\<rest> when writing,
+ *                                       or when reading and the overlay exists;
+ *                                       otherwise reads of hlmod\... go to
+ *                                       <modroot>\hlmod\... and the rest stays as is.
+ * write: the call creates/changes/deletes (fopen "w/a/+", _mkdir, _unlink, ...).
+ * exists(p): does p exist (file or dir)? (callback, so tests need no disk)
+ * Returns 1 and fills out if the path changed, else 0 (use the original). */
+typedef struct {
+    const wchar_t *hldir, *modroot, *menu, *mygames;
+} hl_vfs_cfg;
+int hl_vfs_map(const wchar_t *full, const hl_vfs_cfg *cfg, int write,
+               int (*exists)(const wchar_t *path), wchar_t *out, size_t out_cap);
+
+/* 1 if `path` is `dir` itself or lies below it (case-insensitive, '/' == '\').
+ * Both should be absolute; dir without trailing slash. */
+int hl_path_under(const wchar_t *path, const wchar_t *dir);
+
+/* 1 if a registry subkey (relative to HKEY_CURRENT_USER) is
+ * Software\Valve\Half-Life or below it. Those keys are redirected to the
+ * mod's own hive in My Games, so the user's real HL settings are not touched. */
+int hl_reg_is_halflife(const char *subkey);
+
 #ifdef __cplusplus
 }
 #endif

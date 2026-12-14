@@ -168,6 +168,49 @@ static void test_vfs(void)
     CHECK(!hl_vfs_rewrite(L"hlmod\\a", hl, mod, NULL, o, 8));                        /* buffer too small */
 }
 
+static void test_paths(void)
+{
+    CHECK(hl_path_under(L"C:\\Games\\Half-Life\\valve\\x.cfg", L"C:\\Games\\Half-Life"));
+    CHECK(hl_path_under(L"c:/games/half-life", L"C:\\Games\\Half-Life"));
+    CHECK(!hl_path_under(L"C:\\Games\\Half-Life2\\x", L"C:\\Games\\Half-Life"));
+    CHECK(!hl_path_under(L"C:\\Games", L"C:\\Games\\Half-Life"));
+    CHECK(!hl_path_under(L"C:\\x", L""));
+    CHECK(hl_reg_is_halflife("Software\\Valve\\Half-Life\\Settings"));
+    CHECK(hl_reg_is_halflife("software\\valve\\half-life"));
+    CHECK(hl_reg_is_halflife("\\Software\\Valve\\Half-Life\\Settings\\User Token 2"));
+    CHECK(!hl_reg_is_halflife("Software\\Valve\\Steam"));
+    CHECK(!hl_reg_is_halflife("Software\\Valve\\Half-Life2"));
+    CHECK(!hl_reg_is_halflife(NULL));
+}
+
+static int fake_exists(const wchar_t *p) { return wcsstr(p, L"\\game\\hlmod\\config.cfg") != NULL; }
+
+static void test_vfs_map(void)
+{
+    wchar_t o[MAX_PATH];
+    hl_vfs_cfg c = { L"D:\\HL", L"C:\\Mod", L"C:\\MG\\cache\\generated\\GameMenu.res", L"C:\\MG" };
+    CHECK(hl_vfs_map(L"D:\\HL\\hlmod\\liblist.gam", &c, 0, fake_exists, o, MAX_PATH) && !wcscmp(o, L"C:\\Mod\\hlmod\\liblist.gam"));
+    CHECK(hl_vfs_map(L"d:/hl/hlmod", &c, 0, fake_exists, o, MAX_PATH) && !wcscmp(o, L"C:\\Mod\\hlmod"));
+    CHECK(hl_vfs_map(L"D:\\HL\\hlmod\\resource\\gamemenu.res", &c, 0, fake_exists, o, MAX_PATH) && !wcscmp(o, c.menu));
+    CHECK(hl_vfs_map(L"D:\\HL\\hlmod\\SAVE\\quick.sav", &c, 1, fake_exists, o, MAX_PATH) && !wcscmp(o, L"C:\\MG\\saves\\quick.sav"));
+    CHECK(hl_vfs_map(L"D:\\HL\\hlmod\\SAVE", &c, 0, fake_exists, o, MAX_PATH) && !wcscmp(o, L"C:\\MG\\saves"));
+    CHECK(hl_vfs_map(L"D:\\HL\\qconsole.log", &c, 1, fake_exists, o, MAX_PATH) && !wcscmp(o, L"C:\\MG\\logs\\qconsole.log"));
+    CHECK(hl_vfs_map(L"D:\\HL\\platform\\config\\ServerBrowser.vdf", &c, 0, fake_exists, o, MAX_PATH) && !wcscmp(o, L"C:\\MG\\config\\platform\\ServerBrowser.vdf"));
+    CHECK(hl_vfs_map(L"D:\\HL\\platform\\config", &c, 1, fake_exists, o, MAX_PATH) && !wcscmp(o, L"C:\\MG\\config\\platform"));
+    /* writes never reach the HL dir: overlay */
+    CHECK(hl_vfs_map(L"D:\\HL\\hlmod\\config.cfg", &c, 1, NULL, o, MAX_PATH) && !wcscmp(o, L"C:\\MG\\game\\hlmod\\config.cfg"));
+    CHECK(hl_vfs_map(L"D:\\HL\\mssv29.asi", &c, 1, NULL, o, MAX_PATH) && !wcscmp(o, L"C:\\MG\\game\\mssv29.asi"));
+    CHECK(hl_vfs_map(L"D:\\HL\\valve\\SAVE\\x.sav", &c, 1, NULL, o, MAX_PATH) && !wcscmp(o, L"C:\\MG\\game\\valve\\SAVE\\x.sav"));
+    /* reads: overlay first if it exists, then mod, then vanilla (unchanged) */
+    CHECK(hl_vfs_map(L"D:\\HL\\hlmod\\config.cfg", &c, 0, fake_exists, o, MAX_PATH) && !wcscmp(o, L"C:\\MG\\game\\hlmod\\config.cfg"));
+    CHECK(hl_vfs_map(L"D:\\HL\\hlmod\\config.cfg", &c, 0, NULL, o, MAX_PATH) && !wcscmp(o, L"C:\\Mod\\hlmod\\config.cfg"));
+    CHECK(!hl_vfs_map(L"D:\\HL\\valve\\gfx.wad", &c, 0, fake_exists, o, MAX_PATH));
+    CHECK(!hl_vfs_map(L"D:\\HL\\hlmodx\\a", &c, 0, fake_exists, o, MAX_PATH));
+    CHECK(!hl_vfs_map(L"D:\\HL2\\hlmod\\a", &c, 1, fake_exists, o, MAX_PATH));
+    CHECK(!hl_vfs_map(L"D:\\HL", &c, 1, fake_exists, o, MAX_PATH));
+    CHECK(!hl_vfs_map(L"D:\\HL\\hlmod\\a", &c, 1, NULL, o, 8));                  /* buffer too small */
+}
+
 static DWORD (WINAPI *real_tick)(void);
 static DWORD WINAPI fake_tick(void) { return 1234; }
 static void test_iat(void)
@@ -194,6 +237,8 @@ int main(void)
     test_menu();
     test_vdf();
     test_vfs();
+    test_paths();
+    test_vfs_map();
     test_iat();
     printf("%d checks, %d failed\n", g_run, g_fail);
     return g_fail ? 1 : 0;

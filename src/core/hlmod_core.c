@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wctype.h>
 #include "hlmod_core.h"
 
 /* ------------------------------------------------------------ semver -- */
@@ -345,4 +346,95 @@ int hl_vfs_rewrite(const wchar_t *path, const wchar_t *hldir, const wchar_t *mod
     wcscat(out, L"\\hlmod");
     if (*rest) { wcscat(out, L"\\"); wcscat(out, rest); }
     return 1;
+}
+
+/* ------------------------------------------------------------- paths -- */
+
+int hl_path_under(const wchar_t *path, const wchar_t *dir)
+{
+    size_t i, n;
+    if (!path || !dir || !*dir) return 0;
+    n = wcslen(dir);
+    for (i = 0; i < n; i++) {
+        wchar_t a = path[i], b = dir[i];
+        if (!a) return 0;
+        if (a == L'/') a = L'\\';
+        if (b == L'/') b = L'\\';
+        if (towlower(a) != towlower(b)) return 0;
+    }
+    return path[n] == 0 || path[n] == L'\\' || path[n] == L'/';
+}
+
+int hl_reg_is_halflife(const char *subkey)
+{
+    static const char k[] = "Software\\Valve\\Half-Life";
+    size_t n = sizeof k - 1;
+    if (!subkey) return 0;
+    while (*subkey == '\\') subkey++;
+    if (_strnicmp(subkey, k, n) != 0) return 0;
+    return subkey[n] == 0 || subkey[n] == '\\';
+}
+
+/* ---------------------------------------------------------- VFS map -- */
+
+/* rest starts with prefix as a whole path component (case-insensitive)?
+ * Returns the remainder after prefix ("" or "\..."), or NULL. */
+static const wchar_t *component_prefix(const wchar_t *rest, const wchar_t *prefix)
+{
+    size_t n = wcslen(prefix);
+    if (_wcsnicmp(rest, prefix, n) != 0) return NULL;
+    if (rest[n] != 0 && rest[n] != L'\\') return NULL;
+    return rest + n;
+}
+
+static int join(wchar_t *out, size_t cap, const wchar_t *a, const wchar_t *b, const wchar_t *c)
+{
+    size_t need = wcslen(a) + wcslen(b) + wcslen(c) + 1;
+    if (need > cap) return 0;
+    wcscpy(out, a);
+    wcscat(out, b);
+    wcscat(out, c);
+    return 1;
+}
+
+int hl_vfs_map(const wchar_t *full, const hl_vfs_cfg *cfg, int write,
+               int (*exists)(const wchar_t *path), wchar_t *out, size_t out_cap)
+{
+    wchar_t norm[1024], ov[1024];
+    const wchar_t *rest, *r;
+    size_t i, hl;
+    if (!full || !cfg || !cfg->hldir || !*cfg->hldir) return 0;
+    for (i = 0; full[i] && i + 1 < 1024; i++) norm[i] = full[i] == L'/' ? L'\\' : full[i];
+    if (full[i]) return 0;
+    norm[i] = 0;
+    hl = wcslen(cfg->hldir);
+    if (!hl_path_under(norm, cfg->hldir)) return 0;
+    rest = norm + hl;
+    if (*rest == L'\\') rest++;
+    if (!*rest) return 0; /* the HL dir itself */
+
+    if ((r = component_prefix(rest, L"hlmod")) != NULL) {
+        const wchar_t *sub = *r ? r + 1 : r;
+        if (cfg->menu && *cfg->menu && _wcsicmp(sub, L"resource\\GameMenu.res") == 0) {
+            if (wcslen(cfg->menu) + 1 > out_cap) return 0;
+            wcscpy(out, cfg->menu);
+            return 1;
+        }
+        if (cfg->mygames && *cfg->mygames && (r = component_prefix(sub, L"SAVE")) != NULL)
+            return join(out, out_cap, cfg->mygames, L"\\saves", r);
+    }
+    if (cfg->mygames && *cfg->mygames) {
+        if (_wcsicmp(rest, L"qconsole.log") == 0) return join(out, out_cap, cfg->mygames, L"\\logs\\", rest);
+        if ((r = component_prefix(rest, L"platform\\config")) != NULL)
+            return join(out, out_cap, cfg->mygames, L"\\config\\platform", r);
+        if (!join(ov, 1024, cfg->mygames, L"\\game\\", rest)) return 0;
+        if (write || (exists && exists(ov))) {
+            if (wcslen(ov) + 1 > out_cap) return 0;
+            wcscpy(out, ov);
+            return 1;
+        }
+    }
+    if ((r = component_prefix(rest, L"hlmod")) != NULL && cfg->modroot && *cfg->modroot)
+        return join(out, out_cap, cfg->modroot, L"\\hlmod", r);
+    return 0;
 }

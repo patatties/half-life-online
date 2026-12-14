@@ -1,10 +1,16 @@
-/* hlmod_hook.dll - injected into hl.exe by hlmod.exe.
+/* hlmod_hook.dll - injected into hl.exe by hlmod.exe (suspended process).
  *
- * Phase 1 skeleton: logging, IAT hooks that neutralise input capture in test
- * mode (generic, no knowledge of hl.exe needed) and placeholders for the
- * hooks that need the Steam-vanilla to verify. */
+ * - DllMain hooks LoadLibrary* in hl.exe's own IAT (hl.exe loads
+ *   filesystem_stdio.dll and hw.dll with LoadLibraryA). Every module that gets
+ *   loaded from the Half-Life dir is then hooked right after LoadLibrary
+ *   returns, before the engine calls into it: file layer + registry (vfs.c),
+ *   and in test mode the input/focus/audio guards below. A slow scan thread
+ *   catches modules loaded some other way.
+ * - Only modules under the HL dir (plus the main exe) are touched; system
+ *   DLLs never are. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <mmsystem.h>
 #include <psapi.h>
 #include <stdio.h>
 #include <string.h>
@@ -13,73 +19,212 @@
 #include "hook.h"
 #include "version.h"
 
-static int g_test, g_no_input;
-static wchar_t g_hldir[MAX_PATH], g_modroot[MAX_PATH], g_menu[MAX_PATH];
-static volatile LONG g_neutralised;
+static int g_test, g_no_input, g_mute;
+static wchar_t g_hldir[MAX_PATH], g_modroot[MAX_PATH], g_menu[MAX_PATH], g_mygames[MAX_PATH];
+static volatile LONG g_blocked;
+static HMODULE g_self;
 
-/* ---- test mode: no capture of the real mouse / focus (AGENTS 8) ---- */
-static BOOL WINAPI my_ClipCursor(const RECT *r) { (void)r; InterlockedIncrement(&g_neutralised); return TRUE; }
-static BOOL WINAPI my_SetCursorPos(int x, int y) { (void)x; (void)y; InterlockedIncrement(&g_neutralised); return TRUE; }
-static BOOL WINAPI my_SetForegroundWindow(HWND w) { (void)w; InterlockedIncrement(&g_neutralised); return TRUE; }
+static void blocked(const char *what)
+{
+    LONG n = InterlockedIncrement(&g_blocked);
+    if (n <= 40) hl_log("guard: blocked %s", what);
+}
 
-static void hook_module(HMODULE m)
+/* ---- test mode: no capture of the real mouse/keyboard, no focus stealing (AGENTS 8) ---- */
+
+static BOOL (WINAPI *o_ShowWindow)(HWND, int);
+static BOOL (WINAPI *o_SetWindowPos)(HWND, HWND, int, int, int, int, UINT);
+
+static BOOL WINAPI my_ClipCursor(const RECT *r) { if (r) blocked("ClipCursor"); return TRUE; }
+/* Virtual cursor: SetCursorPos only moves our copy and GetCursorPos returns it,
+ * so the game sees no mouse movement (no view drift) and never moves the real cursor. */
+static volatile LONG g_vcur_set, g_vcur_x, g_vcur_y;
+static BOOL WINAPI my_SetCursorPos(int x, int y)
+{
+    InterlockedExchange(&g_vcur_x, x);
+    InterlockedExchange(&g_vcur_y, y);
+    InterlockedExchange(&g_vcur_set, 1);
+    blocked("SetCursorPos");
+    return TRUE;
+}
+static BOOL WINAPI my_GetCursorPos(LPPOINT p)
+{
+    if (!p) return FALSE;
+    if (!g_vcur_set) return GetCursorPos(p);
+    p->x = g_vcur_x;
+    p->y = g_vcur_y;
+    return TRUE;
+}
+/* Never change system-wide settings (mouse acceleration etc.) from a test run. */
+static BOOL WINAPI my_SystemParametersInfoA(UINT a, UINT u, PVOID pv, UINT w)
+{
+    if (a == SPI_SETMOUSE || a == SPI_SETMOUSESPEED || a == SPI_SETMOUSESONAR || a == SPI_SETMOUSETRAILS ||
+        a == SPI_SETCURSORS || a == SPI_SETMOUSEBUTTONSWAP) {
+        blocked("SystemParametersInfoA(SPI_SET mouse)");
+        return TRUE;
+    }
+    return SystemParametersInfoA(a, u, pv, w);
+}
+static BOOL WINAPI my_SetForegroundWindow(HWND w) { (void)w; blocked("SetForegroundWindow"); return TRUE; }
+static HWND WINAPI my_SetActiveWindow(HWND w) { (void)w; blocked("SetActiveWindow"); return GetActiveWindow(); }
+static HWND WINAPI my_SetFocus(HWND w) { (void)w; blocked("SetFocus"); return GetFocus(); }
+static HWND WINAPI my_SetCapture(HWND w) { (void)w; blocked("SetCapture"); return NULL; }
+static BOOL WINAPI my_RegisterRawInputDevices(PCRAWINPUTDEVICE d, UINT n, UINT sz)
+{
+    (void)d; (void)n; (void)sz;
+    blocked("RegisterRawInputDevices");
+    return TRUE;
+}
+static HHOOK WINAPI my_SetWindowsHookExW(int id, HOOKPROC p, HINSTANCE m, DWORD tid)
+{
+    static HHOOK (WINAPI *o)(int, HOOKPROC, HINSTANCE, DWORD);
+    if (id == WH_KEYBOARD_LL || id == WH_MOUSE_LL) {
+        blocked("SetWindowsHookEx(low-level input)");
+        SetLastError(ERROR_ACCESS_DENIED);
+        return NULL;
+    }
+    if (!o) o = (void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowsHookExW");
+    return o(id, p, m, tid);
+}
+/* Show without activating and keep the test window behind the user's windows. */
+static BOOL WINAPI my_ShowWindow(HWND w, int cmd)
+{
+    BOOL r;
+    int c = cmd;
+    if (c == SW_SHOWNORMAL || c == SW_RESTORE || c == SW_SHOWDEFAULT) c = SW_SHOWNOACTIVATE;
+    else if (c == SW_SHOW || c == SW_SHOWMAXIMIZED) c = SW_SHOWNA;
+    else if (c == SW_MINIMIZE) c = SW_SHOWMINNOACTIVE;
+    r = o_ShowWindow(w, c);
+    if (c == SW_SHOWNA || c == SW_SHOWNOACTIVATE)
+        o_SetWindowPos(w, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    return r;
+}
+static BOOL WINAPI my_SetWindowPos(HWND w, HWND after, int x, int y, int cx, int cy, UINT f)
+{
+    f |= SWP_NOACTIVATE;
+    if (after == HWND_TOPMOST || after == HWND_TOP) f |= SWP_NOZORDER;
+    return o_SetWindowPos(w, after, x, y, cx, cy, f);
+}
+
+/* SDL level (hw.dll imports these from SDL2.dll). */
+static int __cdecl my_SDL_SetRelativeMouseMode(int on) { if (on) blocked("SDL_SetRelativeMouseMode"); return 0; }
+static void __cdecl my_SDL_SetWindowGrab(void *w, int on) { (void)w; if (on) blocked("SDL_SetWindowGrab"); }
+static void __cdecl my_SDL_WarpMouseInWindow(void *w, int x, int y) { (void)w; (void)x; (void)y; blocked("SDL_WarpMouseInWindow"); }
+static unsigned __cdecl my_SDL_GetRelativeMouseState(int *x, int *y) { if (x) *x = 0; if (y) *y = 0; return 0; }
+
+/* ---- mute: no audio device at all (on top of -nosound) ---- */
+static MMRESULT WINAPI my_waveOutOpen(LPHWAVEOUT h, UINT id, LPCWAVEFORMATEX f, DWORD_PTR cb, DWORD_PTR inst, DWORD fl)
+{
+    (void)h; (void)id; (void)f; (void)cb; (void)inst; (void)fl;
+    blocked("waveOutOpen");
+    return MMSYSERR_NODRIVER;
+}
+static MMRESULT WINAPI my_waveInOpen(LPHWAVEIN h, UINT id, LPCWAVEFORMATEX f, DWORD_PTR cb, DWORD_PTR inst, DWORD fl)
+{
+    (void)h; (void)id; (void)f; (void)cb; (void)inst; (void)fl;
+    blocked("waveInOpen (microphone)");
+    return MMSYSERR_NODRIVER;
+}
+
+static int hook_input(HMODULE m)
 {
     int n = 0;
     n += hl_iat_hook(m, "user32.dll", "ClipCursor", (void *)my_ClipCursor, NULL);
     n += hl_iat_hook(m, "user32.dll", "SetCursorPos", (void *)my_SetCursorPos, NULL);
+    n += hl_iat_hook(m, "user32.dll", "GetCursorPos", (void *)my_GetCursorPos, NULL);
+    n += hl_iat_hook(m, "user32.dll", "SystemParametersInfoA", (void *)my_SystemParametersInfoA, NULL);
     n += hl_iat_hook(m, "user32.dll", "SetForegroundWindow", (void *)my_SetForegroundWindow, NULL);
-    if (n) {
-        char name[MAX_PATH] = "?";
-        GetModuleFileNameA(m, name, MAX_PATH);
-        hl_log("hook: neutralised %d user32 import(s) in %s", n, name);
-    }
-    /* TODO(sdl2): SDL2.dll calls ClipCursor/SetCursorPos via user32 on Windows,
-     * so this should cover relative-mouse mode too; verify on the Steam build
-     * (plan fase 8 risk: SDL_SetRelativeMouseMode / SDL_SetWindowGrab). */
+    n += hl_iat_hook(m, "user32.dll", "SetActiveWindow", (void *)my_SetActiveWindow, NULL);
+    n += hl_iat_hook(m, "user32.dll", "SetFocus", (void *)my_SetFocus, NULL);
+    n += hl_iat_hook(m, "user32.dll", "SetCapture", (void *)my_SetCapture, NULL);
+    n += hl_iat_hook(m, "user32.dll", "RegisterRawInputDevices", (void *)my_RegisterRawInputDevices, NULL);
+    n += hl_iat_hook(m, "user32.dll", "SetWindowsHookExW", (void *)my_SetWindowsHookExW, NULL);
+    n += hl_iat_hook(m, "user32.dll", "ShowWindow", (void *)my_ShowWindow, NULL);
+    n += hl_iat_hook(m, "user32.dll", "SetWindowPos", (void *)my_SetWindowPos, NULL);
+    n += hl_iat_hook(m, "SDL2.dll", "SDL_SetRelativeMouseMode", (void *)my_SDL_SetRelativeMouseMode, NULL);
+    n += hl_iat_hook(m, "SDL2.dll", "SDL_SetWindowGrab", (void *)my_SDL_SetWindowGrab, NULL);
+    n += hl_iat_hook(m, "SDL2.dll", "SDL_WarpMouseInWindow", (void *)my_SDL_WarpMouseInWindow, NULL);
+    n += hl_iat_hook(m, "SDL2.dll", "SDL_GetRelativeMouseState", (void *)my_SDL_GetRelativeMouseState, NULL);
+    return n;
 }
+
+static int hook_audio(HMODULE m)
+{
+    int n = 0;
+    n += hl_iat_hook(m, "winmm.dll", "waveOutOpen", (void *)my_waveOutOpen, NULL);
+    n += hl_iat_hook(m, "winmm.dll", "waveInOpen", (void *)my_waveInOpen, NULL);
+    return n;
+}
+
+/* ---- module tracking ---- */
 
 #define MAX_SEEN 512
 static HMODULE g_seen[MAX_SEEN];
 static int g_seen_n;
+static CRITICAL_SECTION g_mod_cs;
+
+static int hook_loader(HMODULE m);
+
+static void hook_module(HMODULE m)
+{
+    wchar_t name[MAX_PATH];
+    int v = 0, i = 0, a = 0, l;
+    if (!GetModuleFileNameW(m, name, MAX_PATH)) return;
+    if (m != GetModuleHandleW(NULL) && !hl_path_under(name, g_hldir)) return; /* system DLL etc. */
+    l = hook_loader(m);
+    v = hl_vfs_hook_module(m);
+    if (g_test || g_no_input) i = hook_input(m);
+    if (g_mute) a = hook_audio(m);
+    if (l || v || i || a) hl_log("hook: %s: loader %d, file/reg %d, input %d, audio %d", hl_u8(name), l, v, i, a);
+}
+
+static void hook_new_modules(void)
+{
+    HMODULE mods[MAX_SEEN];
+    DWORD need = 0;
+    unsigned i, j, n;
+    if (!EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &need)) return;
+    n = need / sizeof(HMODULE);
+    if (n > MAX_SEEN) n = MAX_SEEN;
+    EnterCriticalSection(&g_mod_cs);
+    for (i = 0; i < n; i++) {
+        int seen = 0;
+        if (mods[i] == g_self) continue;
+        for (j = 0; j < (unsigned)g_seen_n; j++) if (g_seen[j] == mods[i]) { seen = 1; break; }
+        if (seen) continue;
+        if (g_seen_n < MAX_SEEN) g_seen[g_seen_n++] = mods[i];
+        hook_module(mods[i]);
+    }
+    LeaveCriticalSection(&g_mod_cs);
+}
+
+static HMODULE (WINAPI *o_LoadLibraryA)(LPCSTR);
+static HMODULE (WINAPI *o_LoadLibraryW)(LPCWSTR);
+static HMODULE (WINAPI *o_LoadLibraryExA)(LPCSTR, HANDLE, DWORD);
+static HMODULE (WINAPI *o_LoadLibraryExW)(LPCWSTR, HANDLE, DWORD);
+
+static HMODULE WINAPI my_LoadLibraryA(LPCSTR n) { HMODULE m = o_LoadLibraryA(n); DWORD e = GetLastError(); if (m) hook_new_modules(); SetLastError(e); return m; }
+static HMODULE WINAPI my_LoadLibraryW(LPCWSTR n) { HMODULE m = o_LoadLibraryW(n); DWORD e = GetLastError(); if (m) hook_new_modules(); SetLastError(e); return m; }
+static HMODULE WINAPI my_LoadLibraryExA(LPCSTR n, HANDLE f, DWORD fl) { HMODULE m = o_LoadLibraryExA(n, f, fl); DWORD e = GetLastError(); if (m) hook_new_modules(); SetLastError(e); return m; }
+static HMODULE WINAPI my_LoadLibraryExW(LPCWSTR n, HANDLE f, DWORD fl) { HMODULE m = o_LoadLibraryExW(n, f, fl); DWORD e = GetLastError(); if (m) hook_new_modules(); SetLastError(e); return m; }
+
+static int hook_loader(HMODULE m)
+{
+    int n = 0;
+    n += hl_iat_hook(m, "kernel32.dll", "LoadLibraryA", (void *)my_LoadLibraryA, NULL);
+    n += hl_iat_hook(m, "kernel32.dll", "LoadLibraryW", (void *)my_LoadLibraryW, NULL);
+    n += hl_iat_hook(m, "kernel32.dll", "LoadLibraryExA", (void *)my_LoadLibraryExA, NULL);
+    n += hl_iat_hook(m, "kernel32.dll", "LoadLibraryExW", (void *)my_LoadLibraryExW, NULL);
+    return n;
+}
 
 static DWORD WINAPI scan_thread(LPVOID arg)
 {
-    HMODULE self = (HMODULE)arg;
-    for (;;) { /* until the process ends; modules (SDL2, hw.dll...) load late */
-        HMODULE mods[MAX_SEEN];
-        DWORD need = 0;
-        unsigned i, j, n;
-        if (EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &need)) {
-            n = need / sizeof(HMODULE);
-            if (n > MAX_SEEN) n = MAX_SEEN;
-            for (i = 0; i < n; i++) {
-                int seen = 0;
-                for (j = 0; j < (unsigned)g_seen_n; j++) if (g_seen[j] == mods[i]) { seen = 1; break; }
-                if (seen || mods[i] == self) continue;
-                if (g_seen_n < MAX_SEEN) g_seen[g_seen_n++] = mods[i];
-                hook_module(mods[i]);
-            }
-        }
+    (void)arg;
+    for (;;) { /* until the process ends; fallback for modules loaded some other way */
+        hook_new_modules();
         Sleep(500);
     }
-}
-
-/* ---- placeholders: need the Steam-vanilla to verify (see docs/design.md) ----
- * TODO(steam-vanilla) VFS: hook CreateFileW/A, GetFileAttributes*, FindFirstFile*
- *   with hl_inline_hook (or IAT of filesystem_stdio.dll) and map
- *   <hldir>\hlmod\* via hl_vfs_rewrite(). Check first which API the Steam
- *   filesystem uses to open gamedir files, and that the engine does not
- *   canonicalise the path before our hook sees it.
- * TODO(fase 2) DPI: SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2) before
- *   SDL creates the window (only needed if hl.exe has no manifest for it).
- * TODO(fase 3) state redirect to My Games (saves\config\screenshots).
- * TODO(fase 5) Steam lobbies through the steam_api.dll that hl.exe loaded. */
-static void install_placeholders(void)
-{
-    wchar_t probe[MAX_PATH];
-    if (hl_vfs_rewrite(L"hlmod\\liblist.gam", g_hldir, g_modroot, g_menu, probe, MAX_PATH))
-        hl_log("vfs: mapping ready (%s -> %s) but NOT installed yet", "<hl>\\hlmod", hl_u8(probe));
-    hl_log("hook: file/registry/lobby hooks not installed in the skeleton");
 }
 
 static void get_env(const wchar_t *name, wchar_t *out, DWORD cap)
@@ -91,25 +236,45 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
-        wchar_t mygames[MAX_PATH], flag[8];
+        wchar_t flag[8];
+        HMODULE k32 = GetModuleHandleW(L"kernel32.dll"), u32;
+        HANDLE t;
+        g_self = inst;
         DisableThreadLibraryCalls(inst);
+        InitializeCriticalSection(&g_mod_cs);
         get_env(L"HLMOD_TEST", flag, 8);
         g_test = flag[0] == L'1';
         get_env(L"HLMOD_NO_INPUT_CAPTURE", flag, 8);
         g_no_input = flag[0] == L'1';
+        get_env(L"HLMOD_MUTE", flag, 8);
+        g_mute = flag[0] == L'1';
         get_env(L"HLMOD_HL_DIR", g_hldir, MAX_PATH);
         get_env(L"HLMOD_MOD_ROOT", g_modroot, MAX_PATH);
         get_env(L"HLMOD_MENU_FILE", g_menu, MAX_PATH);
-        get_env(L"HLMOD_MYGAMES", mygames, MAX_PATH);
-        if (!mygames[0]) hl_mygames_dir(mygames, g_test);
-        hl_log_open(mygames, L"hook", 0);
-        hl_log("hlmod_hook %s attached (test=%d no_input=%d)", HLMOD_VERSION_FULL, g_test, g_no_input);
-        install_placeholders();
-        if (g_test || g_no_input) {
-            /* Scan on a thread: hooking from DllMain would run under the loader lock. */
-            HANDLE t = CreateThread(NULL, 0, scan_thread, inst, 0, NULL);
-            if (t) CloseHandle(t);
-        }
+        get_env(L"HLMOD_MYGAMES", g_mygames, MAX_PATH);
+        if (!g_mygames[0]) hl_mygames_dir(g_mygames, g_test);
+        hl_log_open(g_mygames, L"hook", 0);
+        hl_log("hlmod_hook %s attached to pid %lu (test=%d no_input=%d mute=%d)", HLMOD_VERSION_FULL,
+               GetCurrentProcessId(), g_test, g_no_input, g_mute);
+
+        o_LoadLibraryA = (void *)GetProcAddress(k32, "LoadLibraryA");
+        o_LoadLibraryW = (void *)GetProcAddress(k32, "LoadLibraryW");
+        o_LoadLibraryExA = (void *)GetProcAddress(k32, "LoadLibraryExA");
+        o_LoadLibraryExW = (void *)GetProcAddress(k32, "LoadLibraryExW");
+        u32 = LoadLibraryW(L"user32.dll"); /* hl.exe imports it, so this only bumps the refcount */
+        o_ShowWindow = (void *)GetProcAddress(u32, "ShowWindow");
+        o_SetWindowPos = (void *)GetProcAddress(u32, "SetWindowPos");
+        hl_vfs_init(g_hldir, g_modroot, g_menu, g_mygames, g_test);
+
+        /* Only the main exe here: patching an IAT is safe under the loader lock,
+         * enumerating/hooking the rest happens from LoadLibrary or the thread. */
+        EnterCriticalSection(&g_mod_cs);
+        g_seen[g_seen_n++] = GetModuleHandleW(NULL);
+        hook_module(GetModuleHandleW(NULL));
+        LeaveCriticalSection(&g_mod_cs);
+
+        t = CreateThread(NULL, 0, scan_thread, NULL, 0, NULL);
+        if (t) CloseHandle(t);
     }
     return TRUE;
 }
