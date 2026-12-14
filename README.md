@@ -2,17 +2,23 @@
 
 Half-Life modernisering (mod-laag bovenop vanilla) voor TwoFly. Basis is de Steam-build (AppID 70, protocol 48), alleen Half-Life (`valve`).
 
-**Status: fase 1 (v0.1.0).** De launcher start de Steam-`hl.exe` met de eigen gamemap `hlmod`, de hook legt een bestandslaag over de HL-map (alles wat de game schrijft gaat naar My Games) en het versienummer staat in het hoofdmenu. Getest op de Steam-build 15961492 (protocol 48). Ontwerp en open punten: [docs/design.md](docs/design.md).
+**Status: fase 2 (v0.2.0).** De launcher start de Steam-`hl.exe` met de eigen gamemap `hlmod`. De hook legt een bestandslaag over de HL-map: alles wat de game schrijft, gaat naar My Games. Het versienummer staat klein rechtsonder in het hoofdmenu. Daarnaast:
+- vrije resoluties, ook ultrawide (Hor+-FOV);
+- windowed, borderless en fullscreen, onthouden in `launcher.json`;
+- hoge framerates (gemeten: spelsnelheid gelijk van 60 tot ~870 fps);
+- per-monitor-DPI;
+- extra HUD-schaling;
+- netjes afsluiten met het kruisje, ook met een geladen map. Getest op de Steam-build 15961492 (protocol 48). Ontwerp en open punten: [docs/design.md](docs/design.md).
 
-**Deze repo bevat geen bestanden van Valve of Half-Life** (geen `.wad`, `.mdl`, `.res`, `.dll` van de game). Het versie-item in het hoofdmenu wordt tijdens het starten gemaakt uit het eigen `GameMenu.res` van de speler.
+**Deze repo bevat geen bestanden van Valve of Half-Life** (geen `.wad`, `.mdl`, `.res`, `.dll` van de game). Het versielabel tekent de hook zelf over het beeld.
 
 ## Onderdelen
 
 | Map | Wat |
 |---|---|
 | `src/launcher/` | `hlmod.exe`: zoekt Half-Life, werkt zichzelf bij, start `hl.exe -game hlmod` en injecteert de hook |
-| `src/hook/` | `hlmod_hook.dll`: bestandslaag + register naar My Games, testmodus-bewaking (geen focus, geen muis/toetsenbord, geen geluid) |
-| `src/core/` | pure hulpcode (semver, checksums, SHA-256, JSON, VDF, GameMenu, pad-mapping) + logging |
+| `src/hook/` | `hlmod_hook.dll`: bestandslaag + register naar My Games; engine-koppeling (versielabel, HUD-schaling, afsluiten, testscript); testmodus-bewaking (geen focus, geen muis/toetsenbord, geen geluid) |
+| `src/core/` | pure hulpcode (semver, checksums, SHA-256, JSON, VDF, GameMenu, pad-mapping, launcher-instellingen) + logging |
 | `game/hlmod/` | de gamemap (`liblist.gam`, `fallback_dir "valve"`) |
 | `tests/` | unit-tests, hook-smoketest, e2e-test van de updater (lokale nep-API) |
 | `twofly.json` | manifest voor TwoFly (met de vanilla-hashes van de Steam-build) |
@@ -23,7 +29,7 @@ Windows, PowerShell, llvm-mingw (clang, target `i686-w64-mingw32`; hl.exe is 32-
 
 ```powershell
 .\build.ps1            # dev-build, draait de tests
-.\build.ps1 -Release   # menulabel "mod v0.1.0 (hash)" i.p.v. "mod v0.1.0-dev+hash"
+.\build.ps1 -Release   # versielabel "mod v0.2.0 (hash)" i.p.v. "mod v0.2.0-dev+hash"
 .\tests\e2e_update.ps1 # updater tegen een lokale nep-GitHub (na build.ps1)
 ```
 
@@ -33,16 +39,37 @@ Uitvoer in `..\work\build\` (`stage\` = de mod-structuur, `out\half-life-online-
 
 ```
 hlmod.exe [--hl-dir <map met hl.exe>] [--windowed|--borderless|--fullscreen] [--width N --height N]
-          [--no-update] [--dry-run] [-- <extra hl.exe-opties>]
+          [--fps-max N] [--hud-scale N] [--vsync -1|0|1] [--no-update] [--dry-run] [-- <extra hl.exe-opties>]
 hlmod.exe --test --windowed --mute --no-input-capture   # testmodus
 hlmod.exe --test --quit-after 25 --capture menu.bmp     # testrun: na 25 s sluiten, alleen het spelvenster vastleggen
+hlmod.exe --test --width 1280 --height 548 --script s.txt --quit-after 30   # 21:9 in een venster, met testscript
 ```
 
 - Zonder `--hl-dir` zoekt hij Half-Life via Steam (register + `libraryfolders.vdf`).
 - Steam moet draaien (AppID 70 in bezit). De launcher geeft altijd `-steam` mee, anders geeft `hl.exe` de start door aan Steam.
-- `--test` (impliceert `--windowed --mute --no-input-capture`): `-windowed -width 1280 -height 720 -nosound -nojoy -novid -condebug -nomousegrab +m_rawinput 0`, eigen map `My Games\Half-Life-test\`; het venster krijgt nooit focus en blijft achter andere vensters, muis/toetsenbord worden niet gepakt, audio wordt gedempt. Details: [docs/design.md](docs/design.md#testmodus-agentsmd-sectie-8).
+- **Beeld-instellingen** worden onthouden in `My Games\Half-Life\config\launcher.json`:
+
+  | Sleutel | Waarden | Standaard |
+  |---|---|---|
+  | `mode` | `windowed`, `borderless`, `fullscreen` | `borderless` |
+  | `width`, `height` | pixels; 0 = bureaubladresolutie (bij `windowed`: de eigen instelling van de engine) | 0 |
+  | `fps_max` | 0 = verversingsfrequentie van het scherm; 1000 = praktisch ongecapt | 0 |
+  | `hud_scale` | 0 = auto; 1 = uit; 2..8 = extra factor bovenop de HUD-sprites die de game zelf al kiest | 0 |
+  | `vsync` | -1 = instelling van de game laten staan; 0 = uit; 1 = aan | -1 |
+
+  Opties op de opdrachtregel worden daar ook opgeslagen. `fps_max` en `vsync` gaan via een gegenereerde `userconfig.cfg`. Eigen console-regels zet je in `config\userconfig.cfg`; die worden erachter geplakt.
+- **Versie:** klein rechtsonder in het hoofdmenu (en als het menu of de console over het spel staat), bv. `mod v0.2.0-dev+abc1234`. Niet klikbaar.
+- **Afsluiten:** het kruisje of Alt+F4 voert `quit` uit in de game, ook met een geladen map. Zie [docs/design.md](docs/design.md#afsluitcrash-wm_close-met-een-geladen-map).
+- `--test` (impliceert `--mute --no-input-capture`, altijd een venster, nooit fullscreen):
+  - opdrachtregel `-windowed -width 1280 -height 720 -forceres -nosound -nojoy -novid -condebug -nomousegrab +m_rawinput 0`;
+  - eigen map `My Games\Half-Life-test\`;
+  - het venster krijgt nooit focus en blijft achter andere vensters;
+  - muis en toetsenbord worden niet gepakt, en audio wordt gedempt;
+  - `--script` voert getimede console-commando's uit (via de engine, geen invoer).
+
+  Details: [docs/design.md](docs/design.md#testmodus-agentsmd-sectie-8).
 - `--no-update` of `HLMOD_NO_UPDATE=1`: geen update-controle. `--dry-run` toont alleen de opdrachtregel en start niets.
-- Logs, config, saves, cache en het register (`config\registry.hiv`) staan in `Documenten\My Games\Half-Life\` (pad via `SHGetKnownFolderPath`); niets naast de exe en niets in de Half-Life-map.
+- Logs, config, saves, cache en het register (`config\registry.hiv`) staan in `Documenten\My Games\Half-Life\`. Het pad komt van `SHGetKnownFolderPath`. Er komt niets naast de exe en niets in de Half-Life-map.
 
 ## Licentie
 
