@@ -20,7 +20,10 @@ typedef struct {
     wchar_t hl_dir[MAX_PATH];
     int test, windowed, fullscreen, borderless, mute, no_input;
     int no_update, updated, dry_run;
-    int width, height;
+    int width, height;          /* -1 = not given */
+    int fps_max, hud_scale, vsync; /* -1 = not given */
+    int mode_given;
+    wchar_t script[MAX_PATH];   /* test: HLMOD_TEST_SCRIPT */
     int quit_after;            /* seconds; 0 = run until the game exits */
     wchar_t capture[MAX_PATH]; /* .bmp of the game window just before quitting */
     wchar_t pass[1024]; /* extra args for hl.exe (after "--") */
@@ -30,7 +33,12 @@ static const wchar_t *HELP =
     L"hlmod - Half-Life mod launcher\n"
     L"  --hl-dir <path>        Half-Life install dir (contains hl.exe); default: find via Steam\n"
     L"  --windowed | --borderless | --fullscreen\n"
-    L"  --width <n> --height <n>\n"
+    L"  --width <n> --height <n>  (0 = desktop resolution)\n"
+    L"  --fps-max <n>          0 = monitor refresh rate, 1000 = uncapped\n"
+    L"  --hud-scale <n>        0 = auto (height/540), 1 = off, 2..8 = factor\n"
+    L"  --vsync <0|1|-1>       -1 = leave the engine setting\n"
+    L"                         mode, size, fps, hud and vsync are remembered in\n"
+    L"                         My Games\\Half-Life\\config\\launcher.json (--test: in Half-Life-test)\n"
     L"  --test                 test mode (implies --windowed --mute --no-input-capture;\n"
     L"                         uses My Games\\Half-Life-test)\n"
     L"  --mute                 no sound (-nosound)\n"
@@ -41,6 +49,7 @@ static const wchar_t *HELP =
     L"  --quit-after <sec>     close the game window after <sec> seconds (WM_CLOSE, then\n"
     L"                         terminate it after 20 s if it is still running)\n"
     L"  --capture <file.bmp>   with --quit-after: save ONLY the game window (PrintWindow)\n"
+    L"  --script <file>        test mode: timed console commands (\"[L]<sec> <command>\")\n"
     L"  --version              print the mod version\n"
     L"  -- <args...>           passed on to hl.exe\n";
 
@@ -168,36 +177,65 @@ static int inject_dll(HANDLE proc, const wchar_t *dll)
 
 /* --------------------------------------------------------- command --- */
 
-static void build_hl_args(const options *o, wchar_t *cmd, size_t cap, const wchar_t *hl_exe)
+static void build_hl_args(const options *o, const wchar_t *video, wchar_t *cmd, size_t cap, const wchar_t *hl_exe)
 {
-    wchar_t t[128];
-    int w = o->width, h = o->height;
     /* -steam: without it hl.exe hands the start over to steam.exe
      * ("-applaunch 70", via HKCU\Software\Valve\Steam\TempAppCmdLine) and exits,
      * so the hook would end up in a process that quits (fase 0, hl.exe 0x402720). */
-    _snwprintf(cmd, cap, L"\"%ls\" -steam -game hlmod", hl_exe);
-    if (o->test && !w) { w = 1280; h = 720; }
-    if (o->windowed) wcscat(cmd, L" -windowed");
-    if (o->borderless) wcscat(cmd, L" -noborder");
-    if (o->fullscreen && !o->windowed) wcscat(cmd, L" -fullscreen");
-    if (w > 0 && h > 0) { _snwprintf(t, 128, L" -width %d -height %d", w, h); wcscat(cmd, t); }
+    _snwprintf(cmd, cap, L"\"%ls\" -steam -game hlmod%ls", hl_exe, video);
     if (o->mute) wcscat(cmd, L" -nosound");
     if (o->test) wcscat(cmd, L" -nojoy -novid -condebug");
     if (o->no_input || o->test) wcscat(cmd, L" -nomousegrab +m_rawinput 0");
     if (o->pass[0]) { wcscat(cmd, L" "); wcscat(cmd, o->pass); }
 }
 
+/* launcher.json in <mygames>\config: load, apply the command line, save when
+ * something was given (not with --dry-run; --test uses the test profile). */
+static void resolve_settings(const options *o, const wchar_t *mygames, hl_settings *s)
+{
+    wchar_t p[MAX_PATH];
+    char *json, buf[512];
+    int changed = 0;
+    hl_settings_default(s);
+    _snwprintf(p, MAX_PATH, L"%ls\\config\\launcher.json", mygames);
+    if ((json = read_all(p, NULL)) != NULL) {
+        hl_settings_parse(json, s);
+        free(json);
+    }
+    if (o->mode_given) {
+        strcpy(s->mode, o->fullscreen ? "fullscreen" : o->borderless ? "borderless" : "windowed");
+        changed = 1;
+    }
+    if (o->width >= 0 && o->height >= 0) { s->width = o->width; s->height = o->height; changed = 1; }
+    if (o->fps_max >= 0) { s->fps_max = o->fps_max > 1000 ? 1000 : o->fps_max; changed = 1; }
+    if (o->hud_scale >= 0) { s->hud_scale = o->hud_scale > 8 ? 8 : o->hud_scale; changed = 1; }
+    if (o->vsync >= -1 && o->vsync <= 1 && o->vsync != -2) { s->vsync = o->vsync; changed = 1; }
+    if (changed && !o->dry_run && hl_settings_format(s, buf, sizeof buf)) { /* --test: the test profile */
+        HANDLE f = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        DWORD w;
+        if (f != INVALID_HANDLE_VALUE) {
+            WriteFile(f, buf, (DWORD)strlen(buf), &w, NULL);
+            CloseHandle(f);
+            hl_log("settings: saved %s", hl_u8(p));
+        }
+    }
+    hl_log("settings: mode %s, %dx%d, fps_max %d, hud_scale %d, vsync %d%s", s->mode, s->width, s->height,
+           s->fps_max, s->hud_scale, s->vsync, o->test ? " (test: windowed unless --borderless)" : "");
+}
+
 static int parse_args(int argc, wchar_t **argv, options *o)
 {
     int i;
     memset(o, 0, sizeof *o);
+    o->width = o->height = o->fps_max = o->hud_scale = -1;
+    o->vsync = -2;
     for (i = 1; i < argc; i++) {
         const wchar_t *a = argv[i];
         if (!wcscmp(a, L"--hl-dir") && i + 1 < argc) { wcsncpy(o->hl_dir, argv[++i], MAX_PATH - 1); strip_trailing_slash(o->hl_dir); }
-        else if (!wcscmp(a, L"--test")) { o->test = o->windowed = o->mute = o->no_input = 1; }
-        else if (!wcscmp(a, L"--windowed")) o->windowed = 1;
-        else if (!wcscmp(a, L"--borderless")) o->borderless = 1;
-        else if (!wcscmp(a, L"--fullscreen")) o->fullscreen = 1;
+        else if (!wcscmp(a, L"--test")) { o->test = o->mute = o->no_input = 1; }
+        else if (!wcscmp(a, L"--windowed")) { o->windowed = 1; o->borderless = o->fullscreen = 0; o->mode_given = 1; }
+        else if (!wcscmp(a, L"--borderless")) { o->borderless = 1; o->windowed = o->fullscreen = 0; o->mode_given = 1; }
+        else if (!wcscmp(a, L"--fullscreen")) { o->fullscreen = 1; o->windowed = o->borderless = 0; o->mode_given = 1; }
         else if (!wcscmp(a, L"--mute")) o->mute = 1;
         else if (!wcscmp(a, L"--no-input-capture")) o->no_input = 1;
         else if (!wcscmp(a, L"--no-update")) o->no_update = 1;
@@ -205,8 +243,12 @@ static int parse_args(int argc, wchar_t **argv, options *o)
         else if (!wcscmp(a, L"--dry-run")) o->dry_run = 1;
         else if (!wcscmp(a, L"--quit-after") && i + 1 < argc) o->quit_after = _wtoi(argv[++i]);
         else if (!wcscmp(a, L"--capture") && i + 1 < argc) wcsncpy(o->capture, argv[++i], MAX_PATH - 1);
+        else if (!wcscmp(a, L"--script") && i + 1 < argc) wcsncpy(o->script, argv[++i], MAX_PATH - 1);
         else if (!wcscmp(a, L"--width") && i + 1 < argc) o->width = _wtoi(argv[++i]);
         else if (!wcscmp(a, L"--height") && i + 1 < argc) o->height = _wtoi(argv[++i]);
+        else if (!wcscmp(a, L"--fps-max") && i + 1 < argc) o->fps_max = _wtoi(argv[++i]);
+        else if (!wcscmp(a, L"--hud-scale") && i + 1 < argc) o->hud_scale = _wtoi(argv[++i]);
+        else if (!wcscmp(a, L"--vsync") && i + 1 < argc) o->vsync = _wtoi(argv[++i]);
         else if (!wcscmp(a, L"--version")) { printf("hlmod %s\n", HLMOD_VERSION_FULL); exit(0); }
         else if (!wcscmp(a, L"--help") || !wcscmp(a, L"-h")) { wprintf(L"%ls", HELP); exit(0); }
         else if (!wcscmp(a, L"--")) {
@@ -221,35 +263,36 @@ static int parse_args(int argc, wchar_t **argv, options *o)
             return 0;
         }
     }
-    if (o->windowed && o->fullscreen) o->fullscreen = 0;
+    if ((o->width < 0) != (o->height < 0) || o->width > 16384 || o->height > 16384) {
+        fprintf(stderr, "--width and --height go together\n");
+        return 0;
+    }
+    if (o->vsync != -2 && (o->vsync < -1 || o->vsync > 1)) { fprintf(stderr, "--vsync must be -1, 0 or 1\n"); return 0; }
     return 1;
 }
 
-/* Our own copy of GameMenu.res = the user's valve\resource\GameMenu.res plus a
- * version item, written to cache\generated\ (hook maps hlmod\resource\GameMenu.res
- * onto it). The Valve original is only read at runtime, never shipped. */
-static int generate_menu(const wchar_t *hl_dir, const wchar_t *mygames, wchar_t out[MAX_PATH])
+/* cache\generated\userconfig.cfg = fps/vsync from launcher.json + the user's own
+ * config\userconfig.cfg; the hook serves it for hlmod\userconfig.cfg. */
+static int write_usercfg(const hl_settings *s, int refresh, const wchar_t *mygames, wchar_t out[MAX_PATH])
 {
-    wchar_t src[MAX_PATH], dir[MAX_PATH];
-    char *in, *res;
+    wchar_t p[MAX_PATH];
+    char *user, text[16384];
     HANDLE f;
     DWORD w;
     int ok = 0;
-    _snwprintf(src, MAX_PATH, L"%ls\\valve\\resource\\GameMenu.res", hl_dir);
-    in = read_all(src, NULL);
-    if (!in) { hl_log("menu: %s not readable, no version item in the menu", hl_u8(src)); return 0; }
-    res = hl_gamemenu_add_version(in, HLMOD_MENU_LABEL);
-    free(in);
-    if (!res) { hl_log("menu: GameMenu.res has an unexpected layout"); return 0; }
-    _snwprintf(dir, MAX_PATH, L"%ls\\cache\\generated", mygames);
-    CreateDirectoryW(dir, NULL);
-    _snwprintf(out, MAX_PATH, L"%ls\\GameMenu.res", dir);
+    _snwprintf(p, MAX_PATH, L"%ls\\config\\userconfig.cfg", mygames);
+    user = read_all(p, NULL);
+    if (user && strlen(user) > 12000) user[12000] = 0;
+    ok = hl_settings_cfg(s, refresh, user, text, sizeof text);
+    free(user);
+    if (!ok) return 0;
+    _snwprintf(p, MAX_PATH, L"%ls\\cache\\generated", mygames);
+    CreateDirectoryW(p, NULL);
+    _snwprintf(out, MAX_PATH, L"%ls\\userconfig.cfg", p);
     f = CreateFileW(out, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f != INVALID_HANDLE_VALUE) {
-        ok = WriteFile(f, res, (DWORD)strlen(res), &w, NULL) && w == strlen(res);
-        CloseHandle(f);
-    }
-    free(res);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    ok = WriteFile(f, text, (DWORD)strlen(text), &w, NULL) && w == strlen(text);
+    CloseHandle(f);
     return ok;
 }
 
@@ -333,7 +376,10 @@ int wmain(int argc, wchar_t **argv)
 {
     options o;
     wchar_t self[MAX_PATH], launcher_dir[MAX_PATH], modroot[MAX_PATH], mygames[MAX_PATH];
-    wchar_t hl_dir[MAX_PATH], hl_exe[MAX_PATH], dll[MAX_PATH], menu[MAX_PATH] = L"", cmd[2048];
+    wchar_t hl_dir[MAX_PATH], hl_exe[MAX_PATH], dll[MAX_PATH], cmd[2048], video[256];
+    hl_settings st;
+    wchar_t usercfg[MAX_PATH];
+    DEVMODEW dm;
     wchar_t *p;
     DWORD code = 0;
     int rc;
@@ -376,8 +422,13 @@ int wmain(int argc, wchar_t **argv)
     _snwprintf(hl_exe, MAX_PATH, L"%ls\\hl.exe", hl_dir);
     _snwprintf(dll, MAX_PATH, L"%ls\\hlmod_hook.dll", launcher_dir);
 
-    if (generate_menu(hl_dir, mygames, menu)) hl_log("menu: wrote %s (%s)", hl_u8(menu), HLMOD_MENU_LABEL);
-    build_hl_args(&o, cmd, 2048, hl_exe);
+    resolve_settings(&o, mygames, &st);
+    memset(&dm, 0, sizeof dm);
+    dm.dmSize = sizeof dm;
+    if (!EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &dm)) { dm.dmPelsWidth = 1920; dm.dmPelsHeight = 1080; dm.dmDisplayFrequency = 60; }
+    hl_video_args(&st, o.test ? (o.mode_given && o.borderless ? 2 : 1) : 0, (int)dm.dmPelsWidth, (int)dm.dmPelsHeight, video, 256);
+    if (!write_usercfg(&st, (int)dm.dmDisplayFrequency, mygames, usercfg)) usercfg[0] = 0;
+    build_hl_args(&o, video, cmd, 2048, hl_exe);
 
     if (o.dry_run) {
         wprintf(L"hl dir : %ls\ncommand: %ls\nhook   : %ls\nmygames: %ls\n", hl_dir, cmd, dll, mygames);
@@ -390,7 +441,19 @@ int wmain(int argc, wchar_t **argv)
     SetEnvironmentVariableW(L"HLMOD_HL_DIR", hl_dir);
     SetEnvironmentVariableW(L"HLMOD_MOD_ROOT", modroot);
     SetEnvironmentVariableW(L"HLMOD_MYGAMES", mygames);
-    SetEnvironmentVariableW(L"HLMOD_MENU_FILE", menu[0] ? menu : NULL);
+    SetEnvironmentVariableW(L"HLMOD_USERCFG", usercfg[0] ? usercfg : NULL);
+    SetEnvironmentVariableW(L"HLMOD_MENU_FILE", NULL); /* version is drawn by the hook now, no GameMenu.res item */
+    {
+        wchar_t hs[16];
+        _snwprintf(hs, 16, L"%d", st.hud_scale);
+        SetEnvironmentVariableW(L"HLMOD_HUD_SCALE", hs);
+    }
+    if (o.test && o.script[0]) {
+        wchar_t sp[MAX_PATH];
+        if (GetFullPathNameW(o.script, MAX_PATH, sp, NULL)) SetEnvironmentVariableW(L"HLMOD_TEST_SCRIPT", sp);
+    } else {
+        SetEnvironmentVariableW(L"HLMOD_TEST_SCRIPT", NULL);
+    }
     SetEnvironmentVariableW(L"HLMOD_TEST", o.test ? L"1" : NULL);
     SetEnvironmentVariableW(L"HLMOD_NO_INPUT_CAPTURE", (o.no_input || o.test) ? L"1" : NULL);
     SetEnvironmentVariableW(L"HLMOD_MUTE", o.mute ? L"1" : NULL);
