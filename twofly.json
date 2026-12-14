@@ -4,12 +4,14 @@
   "type": "mod",
   "version": "0.1.0",
   "requires_vanilla": {
-    "files": ["hl.exe", "hw.dll", "valve/liblist.gam"],
+    "files": ["hl.exe", "hw.dll", "FileSystem_Stdio.dll", "valve/liblist.gam"],
     "sha256": {
-      "hl.exe": "TODO-fase-0-steam-vanilla-nog-niet-aanwezig",
-      "hw.dll": "TODO-fase-0-steam-vanilla-nog-niet-aanwezig",
-      "valve/liblist.gam": "TODO-fase-0-steam-vanilla-nog-niet-aanwezig"
+      "hl.exe": "be7c061a2d36a3517c98412a06642f98985ab746e3d65c8d105d25b6ac77369c",
+      "hw.dll": "9ba9a2db5e07598fd59afa35507a98c86162e4e15b3835177b78c11842cd2295",
+      "FileSystem_Stdio.dll": "07a432b6214c6ea5ea4a988d5c8384d3ab35a531b49fe71c354f3fed5ce9f316",
+      "valve/liblist.gam": "0d4034ebaabcc54ad9f00bb89e9677d5f34c3d3beda9185a69d5ac719e0e2ffb"
     },
+    "steam_buildid": 15961492,
     "steam_app_id": 70
   },
   "entry": "launcher/hlmod.exe",
