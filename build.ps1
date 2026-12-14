@@ -81,10 +81,10 @@ try {
     Run $rc @('-I', $gen, '-I', "$root\src\res", '-DHLMOD_HOOK_DLL', '-O', 'coff', "src\res\hlmod.rc", "$obj\hlmod_dll.res.o")
 
     Run $cc ($common + @('-municode', '-static', '-s', '-o', "$stage\launcher\hlmod.exe",
-        "$root\src\launcher\main.c", "$root\src\launcher\updater.c") + $core + @("$obj\hlmod_exe.res.o", '-lwinhttp') + $sys)
+        "$root\src\launcher\main.c", "$root\src\launcher\updater.c", "$root\src\launcher\testwin.c") + $core + @("$obj\hlmod_exe.res.o", "-lwinhttp", "-lgdi32", "-luser32") + $sys)
 
     Run $cc ($common + @('-shared', '-static', '-s', '-o', "$stage\launcher\hlmod_hook.dll",
-        "$root\src\hook\dllmain.c", "$root\src\hook\iat.c") + $core + @("$obj\hlmod_dll.res.o", '-lpsapi') + $sys)
+        "$root\src\hook\dllmain.c", "$root\src\hook\vfs.c", "$root\src\hook\iat.c") + $core + @("$obj\hlmod_dll.res.o", '-lpsapi') + $sys)
 
     $tests = Join-Path $build 'test_core.exe'
     Run $cc ($common + @('-static', '-o', $tests, "$root\tests\test_core.c", "$root\src\hook\iat.c") + $core + $sys)

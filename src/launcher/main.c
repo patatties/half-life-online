@@ -11,6 +11,7 @@
 #include "hlmod_common.h"
 #include "hlmod_core.h"
 #include "updater.h"
+#include "testwin.h"
 #include "version.h"
 
 enum { EXIT_BAD_ARGS = 64, EXIT_NO_HL = 2, EXIT_INJECT = 3, EXIT_START = 4 };
@@ -20,6 +21,8 @@ typedef struct {
     int test, windowed, fullscreen, borderless, mute, no_input;
     int no_update, updated, dry_run;
     int width, height;
+    int quit_after;            /* seconds; 0 = run until the game exits */
+    wchar_t capture[MAX_PATH]; /* .bmp of the game window just before quitting */
     wchar_t pass[1024]; /* extra args for hl.exe (after "--") */
 } options;
 
@@ -31,9 +34,13 @@ static const wchar_t *HELP =
     L"  --test                 test mode (implies --windowed --mute --no-input-capture;\n"
     L"                         uses My Games\\Half-Life-test)\n"
     L"  --mute                 no sound (-nosound)\n"
-    L"  --no-input-capture     hook neutralises ClipCursor/SetCursorPos/SetForegroundWindow\n"
+    L"  --no-input-capture     hook blocks cursor clipping/warping, raw input, low-level hooks,\n"
+    L"                         focus changes and mouse SystemParametersInfo; window stays behind\n"
     L"  --no-update            do not check GitHub for a newer mod (or env HLMOD_NO_UPDATE=1)\n"
     L"  --dry-run              print the hl.exe command line and exit (starts nothing)\n"
+    L"  --quit-after <sec>     close the game window after <sec> seconds (WM_CLOSE, then\n"
+    L"                         terminate it after 20 s if it is still running)\n"
+    L"  --capture <file.bmp>   with --quit-after: save ONLY the game window (PrintWindow)\n"
     L"  --version              print the mod version\n"
     L"  -- <args...>           passed on to hl.exe\n";
 
@@ -165,15 +172,18 @@ static void build_hl_args(const options *o, wchar_t *cmd, size_t cap, const wcha
 {
     wchar_t t[128];
     int w = o->width, h = o->height;
-    _snwprintf(cmd, cap, L"\"%ls\" -game hlmod", hl_exe);
+    /* -steam: without it hl.exe hands the start over to steam.exe
+     * ("-applaunch 70", via HKCU\Software\Valve\Steam\TempAppCmdLine) and exits,
+     * so the hook would end up in a process that quits (fase 0, hl.exe 0x402720). */
+    _snwprintf(cmd, cap, L"\"%ls\" -steam -game hlmod", hl_exe);
     if (o->test && !w) { w = 1280; h = 720; }
     if (o->windowed) wcscat(cmd, L" -windowed");
     if (o->borderless) wcscat(cmd, L" -noborder");
     if (o->fullscreen && !o->windowed) wcscat(cmd, L" -fullscreen");
     if (w > 0 && h > 0) { _snwprintf(t, 128, L" -width %d -height %d", w, h); wcscat(cmd, t); }
     if (o->mute) wcscat(cmd, L" -nosound");
-    if (o->test) wcscat(cmd, L" -nojoy -condebug");
-    if (o->no_input || o->test) wcscat(cmd, L" +m_rawinput 0");
+    if (o->test) wcscat(cmd, L" -nojoy -novid -condebug");
+    if (o->no_input || o->test) wcscat(cmd, L" -nomousegrab +m_rawinput 0");
     if (o->pass[0]) { wcscat(cmd, L" "); wcscat(cmd, o->pass); }
 }
 
@@ -193,6 +203,8 @@ static int parse_args(int argc, wchar_t **argv, options *o)
         else if (!wcscmp(a, L"--no-update")) o->no_update = 1;
         else if (!wcscmp(a, L"--updated")) o->updated = 1;
         else if (!wcscmp(a, L"--dry-run")) o->dry_run = 1;
+        else if (!wcscmp(a, L"--quit-after") && i + 1 < argc) o->quit_after = _wtoi(argv[++i]);
+        else if (!wcscmp(a, L"--capture") && i + 1 < argc) wcsncpy(o->capture, argv[++i], MAX_PATH - 1);
         else if (!wcscmp(a, L"--width") && i + 1 < argc) o->width = _wtoi(argv[++i]);
         else if (!wcscmp(a, L"--height") && i + 1 < argc) o->height = _wtoi(argv[++i]);
         else if (!wcscmp(a, L"--version")) { printf("hlmod %s\n", HLMOD_VERSION_FULL); exit(0); }
@@ -241,7 +253,8 @@ static int generate_menu(const wchar_t *hl_dir, const wchar_t *mygames, wchar_t 
     return ok;
 }
 
-static int run_and_wait(wchar_t *cmd, const wchar_t *cwd, DWORD flags, int show, int inject, const wchar_t *dll, DWORD *exit_code)
+static int run_and_wait(wchar_t *cmd, const wchar_t *cwd, DWORD flags, int show, int inject, const wchar_t *dll,
+                        int quit_after, const wchar_t *capture, int mute, DWORD *exit_code)
 {
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -262,6 +275,52 @@ static int run_and_wait(wchar_t *cmd, const wchar_t *cwd, DWORD flags, int show,
         }
         hl_log("hook injected");
         ResumeThread(pi.hThread);
+    }
+    if (quit_after > 0 || mute) {
+        /* Test mode: poll; mute any audio session of the game, close it on time. */
+        DWORD start = GetTickCount(), closed_at = 0;
+        int sessions_logged = 0, focus_logged = 0, clip_logged = 0;
+        for (;;) {
+            DWORD el = GetTickCount() - start;
+            if (WaitForSingleObject(pi.hProcess, 250) == WAIT_OBJECT_0) break;
+            if (quit_after > 0) { /* test checks: the game never gets focus or clips the cursor */
+                HWND fg = GetForegroundWindow();
+                DWORD fpid = 0;
+                RECT clip;
+                if (fg) GetWindowThreadProcessId(fg, &fpid);
+                if (fpid == pi.dwProcessId && !focus_logged) { hl_log("test: FAIL the game window became the foreground window"); focus_logged = 1; }
+                if (GetClipCursor(&clip) && !clip_logged &&
+                    (clip.left > GetSystemMetrics(SM_XVIRTUALSCREEN) || clip.top > GetSystemMetrics(SM_YVIRTUALSCREEN) ||
+                     clip.right < GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) ||
+                     clip.bottom < GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN))) {
+                    hl_log("test: FAIL the cursor is clipped to %ld,%ld-%ld,%ld", clip.left, clip.top, clip.right, clip.bottom);
+                    clip_logged = 1;
+                }
+            }
+            if (mute) {
+                int s = tw_mute_pid(pi.dwProcessId);
+                if (s && !sessions_logged) { hl_log("audio: game has %d audio session(s) (muted)", s); sessions_logged = 1; }
+            }
+            if (quit_after > 0 && !closed_at && el >= (DWORD)quit_after * 1000) {
+                HWND w = tw_find_window(pi.dwProcessId);
+                if (capture && capture[0]) {
+                    if (w && tw_capture(w, capture)) hl_log("test: captured the game window to %s", hl_u8(capture));
+                    else hl_log("test: capture failed (window %p)", (void *)w);
+                }
+                if (!sessions_logged && mute) hl_log("audio: no audio session for pid %lu during the run", pi.dwProcessId);
+                if (!focus_logged) hl_log("test: ok, the game window was never the foreground window");
+                if (!clip_logged) hl_log("test: ok, the cursor was never clipped");
+                hl_log("test: %d s passed, closing the game window", quit_after);
+                tw_close(w);
+                closed_at = GetTickCount();
+            }
+            if (closed_at && GetTickCount() - closed_at > 20000) {
+                hl_log("test: game did not exit 20 s after WM_CLOSE; terminating pid %lu", pi.dwProcessId);
+                TerminateProcess(pi.hProcess, 99);
+                WaitForSingleObject(pi.hProcess, 5000);
+                break;
+            }
+        }
     }
     WaitForSingleObject(pi.hProcess, INFINITE);
     GetExitCodeProcess(pi.hProcess, exit_code);
@@ -304,7 +363,7 @@ int wmain(int argc, wchar_t **argv)
         wchar_t re[4096];
         _snwprintf(re, 4096, L"%ls --updated", GetCommandLineW());
         hl_log("restarting into the updated launcher");
-        rc = run_and_wait(re, NULL, 0, -1, 0, NULL, &code);
+        rc = run_and_wait(re, NULL, 0, -1, 0, NULL, 0, NULL, 0, &code);
         return rc ? rc : (int)code;
     }
 
@@ -335,14 +394,13 @@ int wmain(int argc, wchar_t **argv)
     SetEnvironmentVariableW(L"HLMOD_TEST", o.test ? L"1" : NULL);
     SetEnvironmentVariableW(L"HLMOD_NO_INPUT_CAPTURE", (o.no_input || o.test) ? L"1" : NULL);
     SetEnvironmentVariableW(L"HLMOD_MUTE", o.mute ? L"1" : NULL);
-    /* TODO(steam-vanilla): verify hl.exe does not bounce through Steam
-     * (SteamAPI_RestartAppIfNecessary) when started directly. If it does, use
-     * steam://rungameid/70//<args> and inject afterwards (plan fase 1 risks). */
+    /* steam_api.dll (loaded by hw.dll, SteamAPI_Init; no RestartAppIfNecessary) takes
+     * the AppID from here. The Steam bounce of hl.exe itself is avoided by -steam. */
     SetEnvironmentVariableW(L"SteamAppId", L"70");
     SetEnvironmentVariableW(L"SteamGameId", L"70");
 
     hl_log("starting: %s", hl_u8(cmd));
-    rc = run_and_wait(cmd, hl_dir, 0, o.test ? SW_SHOWNOACTIVATE : -1, 1, dll, &code);
+    rc = run_and_wait(cmd, hl_dir, 0, o.test ? SW_SHOWNOACTIVATE : -1, 1, dll, o.quit_after, o.capture, o.mute, &code);
     if (rc) { hl_log_close(); return rc; }
     hl_log("hl.exe exited with code %lu", code);
     hl_log_close();
