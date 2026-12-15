@@ -23,6 +23,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <GL/gl.h>
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,12 +31,14 @@
 #include "hlmod_common.h"
 #include "hlmod_core.h"
 #include "hook.h"
+#include "mp.h"
 #include "version.h"
 
 /* ---- engine function table: indices from HLSDK engine/APIProxy.h (cl_enginefunc_t) ---- */
 enum {
-    EF_SPR_EnableScissor = 8, EF_GetScreenInfo = 12, EF_GetCvarFloat = 15, EF_ClientCmd = 20,
-    EF_GetLocalPlayer = 51, EF_GetClientTime = 54, EF_GetGameDirectory = 71, EF_GetLevelName = 74,
+    EF_SPR_EnableScissor = 8, EF_GetScreenInfo = 12, EF_GetCvarFloat = 15, EF_GetCvarString = 16, EF_AddCommand = 17,
+    EF_ClientCmd = 20, EF_GetPlayerInfo = 21, EF_ConsolePrint = 30, EF_GetMaxClients = 36, EF_Cmd_Argc = 38,
+    EF_Cmd_Argv = 39, EF_GetLocalPlayer = 51, EF_GetClientTime = 54, EF_GetGameDirectory = 71, EF_GetLevelName = 74,
     EF_COUNT_MIN = 75
 };
 /* cldll_func_t (the "F" export) */
@@ -94,6 +97,64 @@ static void ef_cmd(const char *c)
     if (!f) return;
     snprintf(b, sizeof b, "%s\n", c);
     f(b);
+}
+
+/* ---- engine access for the lobby layer (mp.h) ---- */
+static wchar_t g_hldir_e[MAX_PATH];
+int hl_eng_ready(void) { return g_ef != NULL; }
+void hl_eng_cmd(const char *c) { ef_cmd(c); }
+const char *hl_eng_level(void) { return ef_level(); }
+int hl_eng_test(void) { return g_test; }
+HWND hl_eng_hwnd(void) { return g_hwnd; }
+int hl_eng_mouse_active(void) { return g_mouse_active && ef_level()[0]; }
+const wchar_t *hl_eng_hldir(void) { return g_hldir_e; }
+int hl_eng_addcmd(const char *name, void (*fn)(void))
+{
+    int (*f)(char *, void (*)(void)) = g_ef ? (int (*)(char *, void (*)(void)))g_ef[EF_AddCommand] : NULL;
+    if (!f) return 0;
+    hl_log("engine: console command '%s' added", name);
+    return f((char *)name, fn);
+}
+int hl_eng_argc(void) { int (*f)(void) = g_ef ? (int (*)(void))g_ef[EF_Cmd_Argc] : NULL; return f ? f() : 0; }
+const char *hl_eng_argv(int i)
+{
+    char *(*f)(int) = g_ef ? (char *(*)(int))g_ef[EF_Cmd_Argv] : NULL;
+    const char *s = f ? f(i) : NULL;
+    return s ? s : "";
+}
+void hl_eng_print(const char *fmt, ...)
+{
+    char b[1024];
+    va_list a;
+    void (*f)(const char *) = g_ef ? (void (*)(const char *))g_ef[EF_ConsolePrint] : NULL;
+    if (!f) return;
+    va_start(a, fmt);
+    vsnprintf(b, sizeof b, fmt, a);
+    va_end(a);
+    f(b);
+}
+float hl_eng_cvar(const char *n) { float (*f)(char *) = g_ef ? (float (*)(char *))g_ef[EF_GetCvarFloat] : NULL; return f ? f((char *)n) : 0.f; }
+const char *hl_eng_cvar_str(const char *n)
+{
+    char *(*f)(char *) = g_ef ? (char *(*)(char *))g_ef[EF_GetCvarString] : NULL;
+    const char *s = f ? f((char *)n) : NULL;
+    return s ? s : "";
+}
+int hl_eng_maxclients(void) { int (*f)(void) = g_ef ? (int (*)(void))g_ef[EF_GetMaxClients] : NULL; return f && ef_level()[0] ? f() : 0; }
+/* hud_player_info_t (HLSDK cdll_int.h) starts with the name pointer; the engine
+ * fills ~40 bytes, the buffer is bigger. */
+int hl_eng_players(void)
+{
+    void (*f)(int, void *) = g_ef ? (void (*)(int, void *))g_ef[EF_GetPlayerInfo] : NULL;
+    int i, n = 0, max = hl_eng_maxclients();
+    if (!f || max < 1) return 0;
+    for (i = 1; i <= max && i <= 64; i++) {
+        union { char *name; unsigned char raw[128]; } info;
+        memset(&info, 0, sizeof info);
+        f(i, &info);
+        if (info.name && info.name[0]) n++;
+    }
+    return n;
 }
 
 /* ---------------------------------------------------------- HUD scale -- */
@@ -189,11 +250,13 @@ static int in_module(void *p, const char *name)
 static int my_Initialize(void *ef, int version)
 {
     void **t = (void **)ef;
-    int i, ok = 1;
+    int i, ok = 1, r;
     /* sanity: every slot we use must point into hw.dll */
     for (i = 0; i < EF_COUNT_MIN && ok; i++)
         if (i == EF_SPR_EnableScissor || i == EF_GetScreenInfo || i == EF_ClientCmd || i == EF_GetLevelName ||
-            i == EF_GetLocalPlayer || i == EF_GetClientTime || i == EF_GetGameDirectory || i == EF_GetCvarFloat)
+            i == EF_GetLocalPlayer || i == EF_GetClientTime || i == EF_GetGameDirectory || i == EF_GetCvarFloat ||
+            i == EF_GetCvarString || i == EF_AddCommand || i == EF_GetPlayerInfo || i == EF_ConsolePrint ||
+            i == EF_GetMaxClients || i == EF_Cmd_Argc || i == EF_Cmd_Argv)
             ok = in_module(t[i], "hw.dll");
     if (!ok) {
         hl_log("engine: cl_enginefunc_t (version %d) has an unexpected layout; engine features off", version);
@@ -208,7 +271,12 @@ static int my_Initialize(void *ef, int version)
             patch_slot(&t[EF_SPR_EnableScissor], (void *)my_SPR_EnableScissor);
         }
     }
-    return o_Initialize(ef, version);
+    r = o_Initialize(ef, version);
+    if (g_ef) { /* fase 5: console commands of the lobby layer (before +commands of the command line run) */
+        mp_steam_init();
+        ui_init();
+    }
+    return r;
 }
 
 static void my_F(void *pv)
@@ -254,6 +322,7 @@ static FARPROC WINAPI my_GetProcAddress(HMODULE h, LPCSTR name)
 static LRESULT CALLBACK game_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
     static DWORD sent_at;
+    if (ui_wndproc(w, msg, wp, lp)) return 0; /* lobby browser open: it gets mouse + keyboard */
     /* a second close more than 5 s after "quit" (engine stuck) goes to SDL as usual */
     if (msg == WM_CLOSE && g_closefix && g_ef && !(g_quit_sent && GetTickCount() - sent_at > 5000)) {
         if (!g_quit_sent) {
@@ -291,10 +360,8 @@ static void *__cdecl my_SDL_CreateWindow(const char *title, int x, int y, int w,
         GetClientRect(hw, &rc);
         hl_log("window: %dx%d requested (flags 0x%x), client %ldx%ld, DPI awareness %d (2 = per monitor), dpi %u",
                w, h, flags, rc.right, rc.bottom, aw, gdw ? gdw(hw) : 0);
-        if (g_closefix) {
-            g_old_proc = (WNDPROC)SetWindowLongPtrW(hw, GWLP_WNDPROC, (LONG_PTR)game_wndproc);
-            if (!g_old_proc) hl_log("window: subclassing failed (%lu); WM_CLOSE fix off", GetLastError());
-        }
+        g_old_proc = (WNDPROC)SetWindowLongPtrW(hw, GWLP_WNDPROC, (LONG_PTR)game_wndproc);
+        if (!g_old_proc) hl_log("window: subclassing failed (%lu); WM_CLOSE fix and lobby browser input off", GetLastError());
     }
     return win;
 }
@@ -318,17 +385,55 @@ static int label_visible(void)
     return !ef_level()[0] || !g_mouse_active; /* main menu, or menu/console over the game */
 }
 
+/* 2D drawing on top of the frame in window pixels (origin top left), all GL
+ * state saved; used by the label and the lobby browser. 0 = nothing to draw on. */
+static GLint g_saved_prog, g_saved_fbo;
+int hl_gl_begin2d(int *pw, int *ph)
+{
+    RECT rc;
+    int w, h;
+    if (!wglGetCurrentContext() || !g_hwnd || !GetClientRect(g_hwnd, &rc)) return 0;
+    w = rc.right;
+    h = rc.bottom;
+    if (w < 64 || h < 64) return 0;
+    if (!p_UseProgram) p_UseProgram = (PFN_UseProgram)(void *)wglGetProcAddress("glUseProgram");
+    if (!p_BindFramebuffer) p_BindFramebuffer = (PFN_BindFramebuffer)(void *)wglGetProcAddress("glBindFramebuffer");
+    g_saved_prog = g_saved_fbo = 0;
+    if (p_UseProgram) { glGetIntegerv(0x8B8D /* GL_CURRENT_PROGRAM */, &g_saved_prog); p_UseProgram(0); }
+    if (p_BindFramebuffer) { glGetIntegerv(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING */, &g_saved_fbo); if (g_saved_fbo) p_BindFramebuffer(0x8CA9, 0); }
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glPushClientAttrib(GL_CLIENT_ALL_ATTRIB_BITS);
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity();
+    o_glOrtho ? o_glOrtho(0, w, h, 0, -1, 1) : glOrtho(0, w, h, 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    glViewport(0, 0, w, h);
+    glDisable(GL_TEXTURE_2D); glDisable(GL_DEPTH_TEST); glDisable(GL_ALPHA_TEST); glDisable(GL_FOG);
+    glDisable(GL_LIGHTING); glDisable(GL_SCISSOR_TEST); glDisable(GL_CULL_FACE); glDisable(GL_STENCIL_TEST);
+    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDrawBuffer(GL_BACK);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4); glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    *pw = w;
+    *ph = h;
+    return 1;
+}
+
+void hl_gl_end2d(void)
+{
+    glMatrixMode(GL_MODELVIEW); glPopMatrix();
+    glMatrixMode(GL_PROJECTION); glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    glPopClientAttrib();
+    glPopAttrib();
+    if (g_saved_fbo && p_BindFramebuffer) p_BindFramebuffer(0x8CA9, (GLuint)g_saved_fbo);
+    if (g_saved_prog && p_UseProgram) p_UseProgram((GLuint)g_saved_prog);
+}
+
 static void draw_label(void)
 {
     HGLRC ctx = wglGetCurrentContext();
     HDC dc = wglGetCurrentDC();
-    RECT rc;
     int w, h, px, x, y;
-    GLint prog = 0, fbo = 0;
-    if (!ctx || !dc || !g_hwnd || !GetClientRect(g_hwnd, &rc)) return;
-    w = rc.right;
-    h = rc.bottom;
-    if (w < 64 || h < 64) return;
+    if (!ctx || !dc || !hl_gl_begin2d(&w, &h)) return;
     px = h / 60;
     if (px < 11) px = 11;
     if (ctx != g_font_ctx || px != g_font_px) {
@@ -336,7 +441,7 @@ static void draw_label(void)
                               NONANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Tahoma");
         HGDIOBJ old;
         SIZE sz;
-        if (!f) return;
+        if (!f) { hl_gl_end2d(); return; }
         old = SelectObject(dc, f);
         if (g_font_base && g_font_ctx == ctx) glDeleteLists(g_font_base, 96);
         g_font_base = glGenLists(96);
@@ -349,40 +454,20 @@ static void draw_label(void)
         DeleteObject(f);
         g_font_ctx = ctx;
         g_font_px = px;
-        if (!p_UseProgram) p_UseProgram = (PFN_UseProgram)(void *)wglGetProcAddress("glUseProgram");
-        if (!p_BindFramebuffer) p_BindFramebuffer = (PFN_BindFramebuffer)(void *)wglGetProcAddress("glBindFramebuffer");
         if (g_font_base) hl_log("label: '%s', %d px Tahoma, %d px wide", LABEL, px, g_label_w);
     }
-    if (!g_font_base) return;
-    if (p_UseProgram) { glGetIntegerv(0x8B8D /* GL_CURRENT_PROGRAM */, &prog); p_UseProgram(0); }
-    if (p_BindFramebuffer) { glGetIntegerv(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING */, &fbo); if (fbo) p_BindFramebuffer(0x8CA9, 0); }
-    glPushAttrib(GL_ALL_ATTRIB_BITS);
-    glPushClientAttrib(GL_CLIENT_ALL_ATTRIB_BITS);
-    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity();
-    o_glOrtho ? o_glOrtho(0, w, 0, h, -1, 1) : glOrtho(0, w, 0, h, -1, 1);
-    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
-    glViewport(0, 0, w, h);
-    glDisable(GL_TEXTURE_2D); glDisable(GL_DEPTH_TEST); glDisable(GL_ALPHA_TEST); glDisable(GL_FOG);
-    glDisable(GL_LIGHTING); glDisable(GL_SCISSOR_TEST); glDisable(GL_CULL_FACE); glDisable(GL_STENCIL_TEST);
-    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glDrawBuffer(GL_BACK);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4); glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-    glListBase(g_font_base - 32);
-    x = w - g_label_w - px / 2 - 2;
-    y = px / 2 + 2;
-    glColor4f(0.f, 0.f, 0.f, 0.6f);
-    glRasterPos2i(x + 1, y - 1);
-    glCallLists((GLsizei)strlen(LABEL), GL_UNSIGNED_BYTE, LABEL);
-    glColor4f(0.85f, 0.85f, 0.80f, 0.75f);
-    glRasterPos2i(x, y);
-    glCallLists((GLsizei)strlen(LABEL), GL_UNSIGNED_BYTE, LABEL);
-    glMatrixMode(GL_MODELVIEW); glPopMatrix();
-    glMatrixMode(GL_PROJECTION); glPopMatrix();
-    glMatrixMode(GL_MODELVIEW);
-    glPopClientAttrib();
-    glPopAttrib();
-    if (fbo && p_BindFramebuffer) p_BindFramebuffer(0x8CA9, (GLuint)fbo);
-    if (prog && p_UseProgram) p_UseProgram((GLuint)prog);
+    if (g_font_base) {
+        glListBase(g_font_base - 32);
+        x = w - g_label_w - px / 2 - 2;
+        y = h - (px / 2 + 2); /* baseline, origin top left */
+        glColor4f(0.f, 0.f, 0.f, 0.6f);
+        glRasterPos2i(x + 1, y + 1);
+        glCallLists((GLsizei)strlen(LABEL), GL_UNSIGNED_BYTE, LABEL);
+        glColor4f(0.85f, 0.85f, 0.80f, 0.75f);
+        glRasterPos2i(x, y);
+        glCallLists((GLsizei)strlen(LABEL), GL_UNSIGNED_BYTE, LABEL);
+    }
+    hl_gl_end2d();
 }
 
 /* ------------------------------------------- test script + measuring -- */
@@ -484,6 +569,7 @@ static void __cdecl my_SDL_GL_SwapWindow(void *win)
     if (!g_frames) { QueryPerformanceFrequency(&g_qpf); QueryPerformanceCounter(&g_t0); }
     g_frames++;
     if (g_test) run_script();
+    if (g_ef) { mp_steam_frame(); ui_draw(); }
     if (label_visible()) draw_label();
     o_SDL_GL_SwapWindow(win);
 }
@@ -495,6 +581,7 @@ void hl_engine_init(int test, const wchar_t *mygames)
     wchar_t v[32];
     g_test = test;
     if (mygames) wcsncpy(g_mygames, mygames, MAX_PATH - 1);
+    if (!GetEnvironmentVariableW(L"HLMOD_HL_DIR", g_hldir_e, MAX_PATH)) g_hldir_e[0] = 0;
     if (GetEnvironmentVariableW(L"HLMOD_HUD_SCALE", v, 32)) g_hud_cfg = _wtoi(v);
     if (GetEnvironmentVariableW(L"HLMOD_LABEL", v, 32)) g_label_mode = !wcscmp(v, L"always") ? 1 : !wcscmp(v, L"off") ? 2 : 0;
     if (GetEnvironmentVariableW(L"HLMOD_NO_CLOSEFIX", v, 32) && v[0] == L'1') g_closefix = 0;

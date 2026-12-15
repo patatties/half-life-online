@@ -157,6 +157,22 @@ static int hook_audio(HMODULE m)
     return n;
 }
 
+/* ---- test mode: a second game instance (listen server + client on one PC) ----
+ * hl.exe allows one instance (mutex "ValveHalfLifeLauncherMutex", else a
+ * message box). With HLMOD_TEST_INSTANCE=<name> (test mode only) the mutex gets
+ * that suffix, so two test instances can run side by side. */
+static wchar_t g_instance[32];
+static HANDLE WINAPI my_CreateMutexA(LPSECURITY_ATTRIBUTES sa, BOOL own, LPCSTR name)
+{
+    char n[128];
+    if (name && g_instance[0] && !strcmp(name, "ValveHalfLifeLauncherMutex")) {
+        snprintf(n, sizeof n, "%s-hlmodtest-%ls", name, g_instance);
+        hl_log("guard: test instance '%ls': mutex %s", g_instance, n);
+        return CreateMutexA(sa, own, n);
+    }
+    return CreateMutexA(sa, own, name);
+}
+
 /* ---- module tracking ---- */
 
 #define MAX_SEEN 512
@@ -188,6 +204,8 @@ static void hook_module(HMODULE m)
     if (!GetModuleFileNameW(m, name, MAX_PATH)) return;
     if (m != GetModuleHandleW(NULL) && !hl_path_under(name, g_hldir)) { guard_module(m, name); return; }
     l = hook_loader(m);
+    if (m == GetModuleHandleW(NULL) && g_test && g_instance[0])
+        hl_iat_hook(m, "kernel32.dll", "CreateMutexA", (void *)my_CreateMutexA, NULL);
     v = hl_vfs_hook_module(m);
     e = hl_engine_hook_module(m);
     if (g_test || g_no_input) i = hook_input(m);
@@ -282,6 +300,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         get_env(L"HLMOD_MUTE", flag, 8);
         g_mute = flag[0] == L'1';
         get_env(L"HLMOD_HL_DIR", g_hldir, MAX_PATH);
+        get_env(L"HLMOD_TEST_INSTANCE", g_instance, 32);
         get_env(L"HLMOD_MOD_ROOT", g_modroot, MAX_PATH);
         get_env(L"HLMOD_MENU_FILE", g_menu, MAX_PATH);
         get_env(L"HLMOD_MYGAMES", g_mygames, MAX_PATH);
