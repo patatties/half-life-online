@@ -60,19 +60,26 @@ int hl_vfs_rewrite(const wchar_t *path, const wchar_t *hldir,
                    const wchar_t *modroot, const wchar_t *menu_override,
                    wchar_t *out, size_t out_cap);
 
-/* ---- VFS, full layer (fase 1): vanilla read-only, all writes to My Games ----
+/* ---- VFS, full layer (fase 1 + 3): vanilla read-only, all writes to My Games ----
  * full: absolute, canonical path (GetFullPathNameW) as the game uses it.
- * Rules, first match wins (rest = path below hldir):
+ * Rules, first match wins (rest = path below hldir; "overlay" = used when
+ * writing, or when reading and the target already exists):
  *   hlmod\resource\GameMenu.res      -> menu (if set)
- *   hlmod\userconfig.cfg (read)       -> usercfg (if set)
+ *   hlmod\userconfig.cfg (read)      -> usercfg (if set)
  *   hlmod\SAVE[\...]                 -> <mygames>\saves[\...]
- *   qconsole.log                     -> <mygames>\logs\qconsole.log
+ *   hlmod\*.cfg, voice_ban.dt, tempdecal.wad -> overlay <mygames>\config\<name>
+ *   hlmod\custom.hpk (+ temp .hp2)    -> overlay <mygames>\cache\<name>
+ *   hlmod\*.dem                      -> overlay <mygames>\saves\demos\<name>
+ *   hlmod\*.bmp, *.tga               -> overlay <mygames>\saves\screenshots\<name>
+ *   qconsole.log, debug.log          -> <mygames>\logs\<name>
  *   platform\config[\...]            -> <mygames>\config\platform[\...]
- *   anything else below hldir        -> overlay <mygames>\game\<rest> when writing,
- *                                       or when reading and the overlay exists;
- *                                       otherwise reads of hlmod\... go to
- *                                       <modroot>\hlmod\... and the rest stays as is.
+ *   htmlcache[\...]                  -> <mygames>\cache\htmlcache[\...]
+ *   <x>_downloads[\...]              -> overlay <mygames>\cache\downloads\<rest>
+ *   anything else below hldir        -> overlay <mygames>\cache\overlay\<rest>
+ *   otherwise reads of hlmod\... go to <modroot>\hlmod\..., the rest stays as is.
  * write: the call creates/changes/deletes (fopen "w/a/+", _mkdir, _unlink, ...).
+ *   A write below hldir is never left unmapped unless the path is too long;
+ *   then 0 is returned and the caller must refuse it.
  * exists(p): does p exist (file or dir)? (callback, so tests need no disk)
  * Returns 1 and fills out if the path changed, else 0 (use the original). */
 typedef struct {
@@ -81,6 +88,19 @@ typedef struct {
 } hl_vfs_cfg;
 int hl_vfs_map(const wchar_t *full, const hl_vfs_cfg *cfg, int write,
                int (*exists)(const wchar_t *path), wchar_t *out, size_t out_cap);
+
+/* ---- one-time migration into My Games (fase 3) ----
+ * hl_migrate_target: rel = path below the HL install dir of a file the vanilla
+ * game wrote. Returns 1 and the path relative to <mygames> it is COPIED to:
+ *   valve\SAVE\<file>     -> saves\<file>   (not steam_autocloud.vdf, no subdirs)
+ *   valve\config.cfg      -> config\config.cfg
+ *   valve\userconfig.cfg  -> config\userconfig.cfg
+ * hl_legacy_target: rel = path below <mygames> in the v0.1/v0.2 layout
+ * (game\<path below the HL dir>). Returns 1 and the fase-3 location (relative to
+ * <mygames>) it is MOVED to, e.g. game\hlmod\config.cfg -> config\config.cfg,
+ * game\mssv29.asi -> cache\overlay\mssv29.asi. */
+int hl_migrate_target(const wchar_t *rel, wchar_t *out, size_t cap);
+int hl_legacy_target(const wchar_t *rel, wchar_t *out, size_t cap);
 
 /* 1 if `path` is `dir` itself or lies below it (case-insensitive, '/' == '\').
  * Both should be absolute; dir without trailing slash. */

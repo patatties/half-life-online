@@ -397,11 +397,51 @@ static int join(wchar_t *out, size_t cap, const wchar_t *a, const wchar_t *b, co
     return 1;
 }
 
+/* File name (no dir) ends with ext (".cfg"), case-insensitive. */
+static int has_ext(const wchar_t *name, const wchar_t *ext)
+{
+    size_t n = wcslen(name), e = wcslen(ext);
+    return n > e && _wcsicmp(name + n - e, ext) == 0;
+}
+
+/* Fase 3: the My Games subdir of a file directly in the gamedir (hlmod\<name>),
+ * or NULL for the generic overlay. */
+static const wchar_t *gamedir_file_dir(const wchar_t *name)
+{
+    if (!*name || wcschr(name, L'\\')) return NULL;
+    if (has_ext(name, L".cfg") || _wcsicmp(name, L"voice_ban.dt") == 0 || _wcsicmp(name, L"tempdecal.wad") == 0)
+        return L"\\config\\";
+    if (_wcsnicmp(name, L"custom.hp", 9) == 0 && wcslen(name) == 10) return L"\\cache\\"; /* custom.hpk + its temp custom.hp2 */
+    if (has_ext(name, L".dem")) return L"\\saves\\demos\\";
+    if (has_ext(name, L".bmp") || has_ext(name, L".tga")) return L"\\saves\\screenshots\\";
+    return NULL;
+}
+
+/* "<x>_downloads" as the first path component (hw.dll: "%s/%s_downloads"). */
+static int is_downloads(const wchar_t *rest)
+{
+    const wchar_t *sl = wcschr(rest, L'\\');
+    size_t n = sl ? (size_t)(sl - rest) : wcslen(rest);
+    return n > 10 && _wcsnicmp(rest + n - 10, L"_downloads", 10) == 0;
+}
+
+/* a+b+c, but only when writing, or when reading and that file already exists. */
+static int overlay(wchar_t *out, size_t cap, const wchar_t *a, const wchar_t *b, const wchar_t *c,
+                   int write, int (*exists)(const wchar_t *))
+{
+    wchar_t t[1024];
+    if (!join(t, 1024, a, b, c)) return 0;
+    if (!write && !(exists && exists(t))) return 0;
+    if (wcslen(t) + 1 > cap) return 0;
+    wcscpy(out, t);
+    return 1;
+}
+
 int hl_vfs_map(const wchar_t *full, const hl_vfs_cfg *cfg, int write,
                int (*exists)(const wchar_t *path), wchar_t *out, size_t out_cap)
 {
-    wchar_t norm[1024], ov[1024];
-    const wchar_t *rest, *r;
+    wchar_t norm[1024];
+    const wchar_t *rest, *r, *mg;
     size_t i, hl;
     if (!full || !cfg || !cfg->hldir || !*cfg->hldir) return 0;
     for (i = 0; full[i] && i + 1 < 1024; i++) norm[i] = full[i] == L'/' ? L'\\' : full[i];
@@ -412,9 +452,10 @@ int hl_vfs_map(const wchar_t *full, const hl_vfs_cfg *cfg, int write,
     rest = norm + hl;
     if (*rest == L'\\') rest++;
     if (!*rest) return 0; /* the HL dir itself */
+    mg = cfg->mygames && *cfg->mygames ? cfg->mygames : NULL;
 
     if ((r = component_prefix(rest, L"hlmod")) != NULL) {
-        const wchar_t *sub = *r ? r + 1 : r;
+        const wchar_t *sub = *r ? r + 1 : r, *dir;
         if (cfg->menu && *cfg->menu && _wcsicmp(sub, L"resource\\GameMenu.res") == 0) {
             if (wcslen(cfg->menu) + 1 > out_cap) return 0;
             wcscpy(out, cfg->menu);
@@ -425,23 +466,70 @@ int hl_vfs_map(const wchar_t *full, const hl_vfs_cfg *cfg, int write,
             wcscpy(out, cfg->usercfg);
             return 1;
         }
-        if (cfg->mygames && *cfg->mygames && (r = component_prefix(sub, L"SAVE")) != NULL)
-            return join(out, out_cap, cfg->mygames, L"\\saves", r);
+        if (mg && (r = component_prefix(sub, L"SAVE")) != NULL)
+            return join(out, out_cap, mg, L"\\saves", r);
+        if (mg && (dir = gamedir_file_dir(sub)) != NULL)
+            return overlay(out, out_cap, mg, dir, sub, write, exists) ||
+                   (!write && cfg->modroot && *cfg->modroot && join(out, out_cap, cfg->modroot, L"\\hlmod\\", sub));
     }
-    if (cfg->mygames && *cfg->mygames) {
-        if (_wcsicmp(rest, L"qconsole.log") == 0) return join(out, out_cap, cfg->mygames, L"\\logs\\", rest);
+    if (mg) {
+        if (_wcsicmp(rest, L"qconsole.log") == 0 || _wcsicmp(rest, L"debug.log") == 0)
+            return join(out, out_cap, mg, L"\\logs\\", rest);
         if ((r = component_prefix(rest, L"platform\\config")) != NULL)
-            return join(out, out_cap, cfg->mygames, L"\\config\\platform", r);
-        if (!join(ov, 1024, cfg->mygames, L"\\game\\", rest)) return 0;
-        if (write || (exists && exists(ov))) {
-            if (wcslen(ov) + 1 > out_cap) return 0;
-            wcscpy(out, ov);
+            return join(out, out_cap, mg, L"\\config\\platform", r);
+        if (component_prefix(rest, L"htmlcache") != NULL)
+            return join(out, out_cap, mg, L"\\cache\\", rest);
+        if (is_downloads(rest)) {
+            if (overlay(out, out_cap, mg, L"\\cache\\downloads\\", rest, write, exists)) return 1;
+        } else if (overlay(out, out_cap, mg, L"\\cache\\overlay\\", rest, write, exists)) {
             return 1;
         }
     }
+    if (write) return 0; /* caller: a write below the HL dir that could not be mapped is refused */
     if ((r = component_prefix(rest, L"hlmod")) != NULL && cfg->modroot && *cfg->modroot)
         return join(out, out_cap, cfg->modroot, L"\\hlmod", r);
     return 0;
+}
+
+int hl_migrate_target(const wchar_t *rel, wchar_t *out, size_t cap)
+{
+    wchar_t norm[512];
+    const wchar_t *r;
+    size_t i;
+    if (!rel) return 0;
+    for (i = 0; rel[i] && i + 1 < 512; i++) norm[i] = rel[i] == L'/' ? L'\\' : rel[i];
+    if (rel[i]) return 0;
+    norm[i] = 0;
+    if ((r = component_prefix(norm, L"valve\\SAVE")) != NULL && *r) {
+        r++;
+        if (!*r || wcschr(r, L'\\') || _wcsicmp(r, L"steam_autocloud.vdf") == 0) return 0;
+        return join(out, cap, L"saves\\", r, L"");
+    }
+    if (_wcsicmp(norm, L"valve\\config.cfg") == 0) return join(out, cap, L"config\\config.cfg", L"", L"");
+    if (_wcsicmp(norm, L"valve\\userconfig.cfg") == 0) return join(out, cap, L"config\\userconfig.cfg", L"", L"");
+    return 0;
+}
+
+int hl_legacy_target(const wchar_t *rel, wchar_t *out, size_t cap)
+{
+    wchar_t norm[512];
+    const wchar_t *r, *dir;
+    size_t i;
+    if (!rel) return 0;
+    for (i = 0; rel[i] && i + 1 < 512; i++) norm[i] = rel[i] == L'/' ? L'\\' : rel[i];
+    if (rel[i]) return 0;
+    norm[i] = 0;
+    if ((r = component_prefix(norm, L"game")) == NULL || !*r) return 0;
+    r++;
+    if (!*r) return 0;
+    {
+        const wchar_t *g = component_prefix(r, L"hlmod");
+        if (g && *g && (dir = gamedir_file_dir(g + 1)) != NULL) return join(out, cap, dir + 1, g + 1, L"");
+    }
+    if (_wcsicmp(r, L"debug.log") == 0) return join(out, cap, L"logs\\debug.log", L"", L"");
+    if (component_prefix(r, L"htmlcache")) return join(out, cap, L"cache\\", r, L"");
+    if (is_downloads(r)) return join(out, cap, L"cache\\downloads\\", r, L"");
+    return join(out, cap, L"cache\\overlay\\", r, L"");
 }
 
 /* --------------------------------------------- launcher.json settings -- */
