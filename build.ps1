@@ -107,7 +107,7 @@ try {
     $tests = Join-Path $build 'test_core.exe'
     Run $cc ($common + @('-static', '-o', $tests, "$root\tests\test_core.c", "$root\src\hook\iat.c") + $core + $sys)
     $smoke = Join-Path $build "hook_smoke.exe"
-    Run $cc (@("-O2", "-static", "-o", $smoke, "$root\tests\hook_smoke.c"))
+    Run $cc (@("-O2", "-static", "-o", $smoke, "$root\tests\hook_smoke.c", "-lwinmm"))
 } finally { Pop-Location }
 
 # ---- tests -----------------------------------------------------------------

@@ -2,7 +2,7 @@
   "id": "half-life",
   "title": "Half-Life",
   "type": "mod",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "requires_vanilla": {
     "files": ["hl.exe", "hw.dll", "FileSystem_Stdio.dll", "valve/liblist.gam"],
     "sha256": {

@@ -27,12 +27,15 @@ typedef struct {
     int fps_max, hud_scale, vsync; /* -1 = not given */
     int mode_given;
     wchar_t script[MAX_PATH];   /* test: HLMOD_TEST_SCRIPT */
-    int quit_after;            /* seconds; 0 = run until the game exits */
+    int quit_after;            /* seconds; 0 = run until the game exits; -1 = not given (--test: TEST_DEFAULT_QUIT) */
     wchar_t capture[MAX_PATH]; /* .bmp of the game window just before quitting */
     wchar_t profile[32];        /* test: second instance, My Games\Half-Life-test-<profile> */
     wchar_t gamedir[32];        /* test: other -game (compatibility checks); default hlmod */
     wchar_t pass[1024]; /* extra args for hl.exe (after "--") */
 } options;
+
+/* --test without --quit-after still ends by itself (AGENTS.md 8: tests run unattended). */
+#define TEST_DEFAULT_QUIT 300
 
 static const wchar_t *HELP =
     L"hlmod - Half-Life mod launcher\n"
@@ -44,9 +47,11 @@ static const wchar_t *HELP =
     L"  --vsync <0|1|-1>       -1 = leave the engine setting\n"
     L"                         mode, size, fps, hud and vsync are remembered in\n"
     L"                         My Games\\Half-Life\\config\\launcher.json (--test: in Half-Life-test)\n"
-    L"  --test                 test mode (implies --windowed --mute --no-input-capture;\n"
-    L"                         uses My Games\\Half-Life-test)\n"
-    L"  --mute                 no sound (-nosound)\n"
+    L"  --test                 test mode: implies --windowed --mute --no-input-capture, a 1280x720\n"
+    L"                         window (never fullscreen), My Games\\Half-Life-test, and closes the\n"
+    L"                         game after 300 s unless --quit-after says otherwise (0 = no limit)\n"
+    L"  --mute                 no sound (-nosound, SDL dummy audio driver, no waveOut device,\n"
+    L"                         every audio session of the game muted)\n"
     L"  --no-input-capture     hook blocks cursor clipping/warping, raw input, low-level hooks,\n"
     L"                         focus changes and mouse SystemParametersInfo; window stays behind\n"
     L"  --no-update            do not check GitHub for a newer mod (or env HLMOD_NO_UPDATE=1)\n"
@@ -54,7 +59,7 @@ static const wchar_t *HELP =
     L"  --no-migrate           skip the one-time copy of saves/config from the Half-Life dir\n"
     L"                         (the repack passes this: its Half-Life dir is its own cache)\n"
     L"  --quit-after <sec>     close the game window after <sec> seconds (WM_CLOSE, then\n"
-    L"                         terminate it after 20 s if it is still running)\n"
+    L"                         terminate it after 20 s if it is still running); --test: default 300\n"
     L"  --capture <file.bmp>   with --quit-after: save ONLY the game window (PrintWindow)\n"
     L"  --script <file>        test mode: timed console commands (\"[L]<sec> <command>\")\n"
     L"  --profile <name>       test mode: separate profile My Games\\Half-Life-test-<name> and a\n"
@@ -195,7 +200,7 @@ static void build_hl_args(const options *o, const wchar_t *video, wchar_t *cmd, 
     /* -insecure: no VAC on servers this mod hosts. The hook is injected into the
      * game, so the mod never takes part in VAC-secured play (docs/design.md). */
     _snwprintf(cmd, cap, L"\"%ls\" -steam -game %ls -insecure%ls", hl_exe, o->gamedir[0] ? o->gamedir : L"hlmod", video);
-    if (o->mute) wcscat(cmd, L" -nosound");
+    if (o->mute || o->test) wcscat(cmd, L" -nosound");
     if (o->test) wcscat(cmd, L" -nojoy -novid -condebug");
     if (o->no_input || o->test) wcscat(cmd, L" -nomousegrab +m_rawinput 0");
     if (o->pass[0]) { wcscat(cmd, L" "); wcscat(cmd, o->pass); }
@@ -241,6 +246,7 @@ static int parse_args(int argc, wchar_t **argv, options *o)
     memset(o, 0, sizeof *o);
     o->width = o->height = o->fps_max = o->hud_scale = -1;
     o->vsync = -2;
+    o->quit_after = -1;
     for (i = 1; i < argc; i++) {
         const wchar_t *a = argv[i];
         if (!wcscmp(a, L"--hl-dir") && i + 1 < argc) { wcsncpy(o->hl_dir, argv[++i], MAX_PATH - 1); strip_trailing_slash(o->hl_dir); }
@@ -282,6 +288,8 @@ static int parse_args(int argc, wchar_t **argv, options *o)
         fprintf(stderr, "--width and --height go together\n");
         return 0;
     }
+    if (o->quit_after < 0 && o->quit_after != -1) { fprintf(stderr, "--quit-after must be 0 or more\n"); return 0; }
+    if (o->quit_after == -1) o->quit_after = o->test ? TEST_DEFAULT_QUIT : 0;
     if (o->vsync != -2 && (o->vsync < -1 || o->vsync > 1)) { fprintf(stderr, "--vsync must be -1, 0 or 1\n"); return 0; }
     if ((o->profile[0] || o->gamedir[0]) && !o->test) { fprintf(stderr, "--profile and --gamedir are test options (need --test)\n"); return 0; }
     {
@@ -377,7 +385,7 @@ static int run_and_wait(wchar_t *cmd, const wchar_t *cwd, DWORD flags, int show,
         int sessions_logged = 0, focus_logged = 0, clip_logged = 0;
         for (;;) {
             DWORD el = GetTickCount() - start;
-            if (WaitForSingleObject(pi.hProcess, 250) == WAIT_OBJECT_0) break;
+            if (WaitForSingleObject(pi.hProcess, (mute && !sessions_logged && el < 20000) ? 20 : 250) == WAIT_OBJECT_0) break; /* mute: look for an audio session every 20 ms at first */
             if (quit_after > 0) { /* test checks: the game never gets focus or clips the cursor */
                 HWND fg = GetForegroundWindow();
                 DWORD fpid = 0;
@@ -493,7 +501,8 @@ int wmain(int argc, wchar_t **argv)
     build_hl_args(&o, video, cmd, 2048, hl_exe);
 
     if (o.dry_run) {
-        wprintf(L"hl dir : %ls\ncommand: %ls\nhook   : %ls\nmygames: %ls\n", hl_dir, cmd, dll, mygames);
+        wprintf(L"hl dir : %ls\ncommand: %ls\nhook   : %ls\nmygames: %ls\ntest   : %ls mute=%d no-input-capture=%d quit-after=%d\n", hl_dir, cmd, dll, mygames,
+                o.test ? L"on" : L"off", (o.mute || o.test) ? 1 : 0, (o.no_input || o.test) ? 1 : 0, o.quit_after);
         hl_log("dry run: nothing started");
         hl_log_close();
         return 0;
@@ -522,14 +531,18 @@ int wmain(int argc, wchar_t **argv)
     }
     SetEnvironmentVariableW(L"HLMOD_TEST", o.test ? L"1" : NULL);
     SetEnvironmentVariableW(L"HLMOD_NO_INPUT_CAPTURE", (o.no_input || o.test) ? L"1" : NULL);
-    SetEnvironmentVariableW(L"HLMOD_MUTE", o.mute ? L"1" : NULL);
+    SetEnvironmentVariableW(L"HLMOD_MUTE", (o.mute || o.test) ? L"1" : NULL);
+    /* SDL reads hints from the environment of the same name: no real audio device, no keyboard grab. */
+    SetEnvironmentVariableW(L"SDL_AUDIODRIVER", (o.mute || o.test) ? L"dummy" : NULL);
+    SetEnvironmentVariableW(L"SDL_GRAB_KEYBOARD", (o.no_input || o.test) ? L"0" : NULL);
+    SetEnvironmentVariableW(L"SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", (o.no_input || o.test) ? L"0" : NULL);
     /* steam_api.dll (loaded by hw.dll, SteamAPI_Init; no RestartAppIfNecessary) takes
      * the AppID from here. The Steam bounce of hl.exe itself is avoided by -steam. */
     SetEnvironmentVariableW(L"SteamAppId", L"70");
     SetEnvironmentVariableW(L"SteamGameId", L"70");
 
     hl_log("starting: %s", hl_u8(cmd));
-    rc = run_and_wait(cmd, hl_dir, 0, o.test ? SW_SHOWNOACTIVATE : -1, 1, dll, o.quit_after, o.capture, o.mute, &code);
+    rc = run_and_wait(cmd, hl_dir, 0, o.test ? SW_SHOWNOACTIVATE : -1, 1, dll, o.quit_after, o.capture, o.mute || o.test, &code);
     if (rc) { hl_log_close(); return rc; }
     hl_log("hl.exe exited with code %lu", code);
     hl_log_close();

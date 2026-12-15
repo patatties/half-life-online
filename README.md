@@ -2,7 +2,7 @@
 
 Half-Life modernisering (mod-laag bovenop vanilla) voor TwoFly. Basis is de Steam-build (AppID 70, protocol 48), alleen Half-Life (`valve`).
 
-**Status: fase 7 (v0.7.0).** De launcher start de Steam-`hl.exe` met de eigen gamemap `hlmod`. De hook legt een bestandslaag over de HL-map: alles wat de game schrijft (saves, config, screenshots, demo's, spray-cache, logs, CEF-cache) gaat naar `Documenten\My Games\Half-Life\`; de Half-Life-map blijft ongewijzigd. Saves en config van een bestaande installatie worden bij de eerste start één keer overgenomen. Het versienummer staat klein rechtsonder in het hoofdmenu. Daarnaast:
+**Status: fase 8 (v0.8.0).** De launcher start de Steam-`hl.exe` met de eigen gamemap `hlmod`. De hook legt een bestandslaag over de HL-map: alles wat de game schrijft (saves, config, screenshots, demo's, spray-cache, logs, CEF-cache) gaat naar `Documenten\My Games\Half-Life\`; de Half-Life-map blijft ongewijzigd. Saves en config van een bestaande installatie worden bij de eerste start één keer overgenomen. Het versienummer staat klein rechtsonder in het hoofdmenu. Daarnaast:
 - vrije resoluties, ook ultrawide (Hor+-FOV);
 - windowed, borderless en fullscreen, onthouden in `launcher.json`;
 - hoge framerates (gemeten: spelsnelheid gelijk van 60 tot ~870 fps);
@@ -35,7 +35,8 @@ Windows, PowerShell, llvm-mingw (clang, target `i686-w64-mingw32`; hl.exe is 32-
 
 ```powershell
 .\build.ps1            # dev-build, draait de tests
-.\build.ps1 -Release   # versielabel "mod v0.7.0 (hash)" i.p.v. "mod v0.7.0-dev+hash"
+.\build.ps1 -Release   # versielabel "mod v0.8.0 (hash)" i.p.v. "mod v0.8.0-dev+hash"
+.\tests\e2e_testmode.ps1 # testmodus: opdrachtregels (--dry-run), --test = --test --windowed --mute --no-input-capture
 .\tests\e2e_update.ps1 # updater tegen een lokale nep-GitHub (na build.ps1)
 .\tests\e2e_repack.ps1 # repack-stub: uitpakken, .bin-controle, update in place, alleen-lezen map (na build.ps1)
 ```
@@ -47,7 +48,7 @@ Uitvoer in `..\work\build\` (`stage\` = de mod-structuur, `out\half-life-online-
 ```
 hlmod.exe [--hl-dir <map met hl.exe>] [--windowed|--borderless|--fullscreen] [--width N --height N]
           [--fps-max N] [--hud-scale N] [--vsync -1|0|1] [--no-update] [--no-migrate] [--dry-run] [-- <extra hl.exe-opties>]
-hlmod.exe --test --windowed --mute --no-input-capture   # testmodus
+hlmod.exe --test --windowed --mute --no-input-capture   # testmodus (--test impliceert de rest)
 hlmod.exe --test --quit-after 25 --capture menu.bmp     # testrun: na 25 s sluiten, alleen het spelvenster vastleggen
 hlmod.exe --test --width 1280 --height 548 --script s.txt --quit-after 30   # 21:9 in een venster, met testscript
 hlmod.exe --test --profile client --quit-after 60 -- -port 27025           # tweede testinstantie (listen server + client)
@@ -69,16 +70,27 @@ hlmod.exe -- +connect_lobby <lobby-id>                                       # m
   Opties op de opdrachtregel worden daar ook opgeslagen. `fps_max` en `vsync` gaan via een gegenereerde `userconfig.cfg`. Eigen console-regels zet je in `config\userconfig.cfg`; die worden erachter geplakt.
 - **Versie:** klein rechtsonder in het hoofdmenu (en als het menu of de console over het spel staat), bv. `mod v0.5.0-dev+abc1234`. Niet klikbaar.
 - **Afsluiten:** het kruisje of Alt+F4 voert `quit` uit in de game, ook met een geladen map. Zie [docs/design.md](docs/design.md#afsluitcrash-wm_close-met-een-geladen-map).
-- `--test` (impliceert `--mute --no-input-capture`, altijd een venster, nooit fullscreen):
-  - opdrachtregel `-windowed -width 1280 -height 720 -forceres -nosound -nojoy -novid -condebug -nomousegrab +m_rawinput 0`;
-  - eigen map `My Games\Half-Life-test\`;
-  - het venster krijgt nooit focus en blijft achter andere vensters;
-  - muis en toetsenbord worden niet gepakt, en audio wordt gedempt;
-  - `--script` voert getimede console-commando's uit (via de engine, geen invoer);
-  - `--profile <naam>` start een tweede instantie naast de eerste, met een eigen profiel `Half-Life-test-<naam>`; `--gamedir valve` start met de gewone gamedir (alleen voor compatibiliteitstests).
+- **Testmodus** (AGENTS.md 8: windowed, stil, op de achtergrond, geen focus, geen muis/toetsenbord). EÃ©n vaste set, voor `hlmod.exe` en voor de repack-stub `Half-Life.exe` (die geeft alle opties door):
 
-  Details: [docs/design.md](docs/design.md#testmodus-agentsmd-sectie-8).
-- `--no-update` of `HLMOD_NO_UPDATE=1`: geen update-controle. `--dry-run` toont alleen de opdrachtregel en start niets.
+  ```
+  --test --windowed --mute --no-input-capture [--quit-after <s>]
+  ```
+
+  `--test` impliceert de andere drie; ze apart meegeven geeft exact dezelfde opdrachtregel (gecontroleerd door `tests\e2e_testmode.ps1`). Wat elke optie doet:
+
+  | Optie | Effect |
+  |---|---|
+  | `--test` | eigen map `My Games\Half-Life-test\` (ook eigen register-hive); opdrachtregel `-windowed -width 1280 -height 720 -forceres -nojoy -novid -condebug`; venster nooit fullscreen; sluit na 300 s vanzelf (`--quit-after`); lobby's alleen op het LAN en alleen op uitnodiging; schrijf-audit in `logs\writes.log`; in de repack-stub geen vensters of berichtvakken |
+  | `--windowed` | venster i.p.v. borderless/fullscreen (in testmodus altijd; `--borderless` mag, fullscreen nooit) |
+  | `--mute` | `-nosound`, SDL-audiodriver `dummy`, de hook weigert `waveOutOpen`/`waveInOpen` (vanaf de eerste aanroep), en de launcher dempt elke audiosessie van het spel (eerst elke 20 ms zoeken) |
+  | `--no-input-capture` | `-nomousegrab +m_rawinput 0`, SDL-hints `SDL_GRAB_KEYBOARD=0`; de hook neutraliseert `ClipCursor`, `SetCursorPos` (virtuele cursor), `SetCapture`, raw input, low-level hooks, focuswissels en de SDL-muis-grab; het venster start zonder te activeren en blijft achter andere vensters |
+  | `--quit-after <s>` | na `<s>` seconden `WM_CLOSE` (opruimen met `quit` in de game), na 20 s nog draaiend: beÃ«indigen (alleen het eigen proces). Standaard 300 in `--test`; `0` = geen limiet |
+  | `--capture <bmp>` | vlak voor het sluiten alleen het spelvenster vastleggen |
+  | `--script <bestand>` | getimede console-commando's via de engine (nooit toetsenbord of muis) |
+  | `--profile <naam>` | tweede instantie naast de eerste, profiel `Half-Life-test-<naam>` |
+  | `--gamedir valve` | gewone gamedir (alleen voor compatibiliteitstests) |
+
+  Tijdens een run controleert de launcher elke 250 ms dat het spel nooit het voorgrondvenster wordt en de cursor niet geklemd is; het resultaat staat in `logs\launcher.log` (`test: ok ...`/`test: FAIL ...`). Automatische tests: `build.ps1` (unit-tests, hook-smoketest, `twofly.json`-controle), `tests\e2e_testmode.ps1` (opdrachtregels), `tests\e2e_update.ps1`, `tests\e2e_repack.ps1`. Details: [docs/design.md](docs/design.md#testmodus-agentsmd-sectie-8).- `--no-update` of `HLMOD_NO_UPDATE=1`: geen update-controle. `--dry-run` toont alleen de opdrachtregel en start niets.
 - **Opslag** (AGENTS.md 5.4), alles in `Documenten\My Games\Half-Life\` (pad via `SHGetKnownFolderPath`, dus ook als Documenten naar OneDrive wijst):
 
   | Map | Inhoud |
