@@ -20,6 +20,9 @@ void hl_vfs_init(const wchar_t *hldir, const wchar_t *modroot, const wchar_t *me
                  const wchar_t *mygames, int test);
 /* Installs the file + registry IAT hooks in one module; returns #slots patched. */
 int hl_vfs_hook_module(HMODULE m);
+/* Write guard for a module OUTSIDE the HL dir (Steam DLLs, ucrtbase): only writes
+ * below the HL dir are redirected; test mode audits every write (logs\writes.log). */
+int hl_vfs_guard_module(HMODULE m);
 
 /* engine.c: client.dll link, HUD scale, version label, WM_CLOSE fix, test script */
 void hl_engine_init(int test, const wchar_t *mygames);

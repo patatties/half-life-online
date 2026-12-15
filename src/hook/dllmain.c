@@ -6,8 +6,9 @@
  *   returns, before the engine calls into it: file layer + registry (vfs.c),
  *   and in test mode the input/focus/audio guards below. A slow scan thread
  *   catches modules loaded some other way.
- * - Only modules under the HL dir (plus the main exe) are touched; system
- *   DLLs never are. */
+ * - Modules under the HL dir (plus the main exe) get the full file layer.
+ *   Steam DLLs outside it and ucrtbase only get a write guard (no write may
+ *   reach the HL dir; fase 3); the rest of Windows is never touched. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <mmsystem.h>
@@ -165,12 +166,27 @@ static CRITICAL_SECTION g_mod_cs;
 
 static int hook_loader(HMODULE m);
 
+/* Modules outside the HL dir only get the write guard (vfs.c): Steam's DLLs and
+ * ucrtbase. The rest of Windows (and ntdll/kernel32/kernelbase, which our own
+ * hooks call into) is left alone. */
+static void guard_module(HMODULE m, const wchar_t *name)
+{
+    static wchar_t windir[MAX_PATH];
+    const wchar_t *base = wcsrchr(name, L'\\');
+    int n;
+    base = base ? base + 1 : name;
+    if (!windir[0] && !GetWindowsDirectoryW(windir, MAX_PATH)) return;
+    if (hl_path_under(name, windir) && _wcsicmp(base, L"ucrtbase.dll") != 0) return;
+    n = hl_vfs_guard_module(m);
+    if (n) hl_log("hook: %s: write guard %d", hl_u8(name), n);
+}
+
 static void hook_module(HMODULE m)
 {
     wchar_t name[MAX_PATH];
     int v = 0, i = 0, a = 0, e = 0, l;
     if (!GetModuleFileNameW(m, name, MAX_PATH)) return;
-    if (m != GetModuleHandleW(NULL) && !hl_path_under(name, g_hldir)) return; /* system DLL etc. */
+    if (m != GetModuleHandleW(NULL) && !hl_path_under(name, g_hldir)) { guard_module(m, name); return; }
     l = hook_loader(m);
     v = hl_vfs_hook_module(m);
     e = hl_engine_hook_module(m);

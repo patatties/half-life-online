@@ -26,6 +26,7 @@
 static wchar_t g_hldir[MAX_PATH], g_modroot[MAX_PATH], g_menu[MAX_PATH], g_hive[MAX_PATH], g_mygames[MAX_PATH], g_usercfg[MAX_PATH];
 static int g_test;
 static volatile LONG g_logged;
+static int g_vfs_ready;
 
 static void *(__cdecl *o_fopen)(const char *, const char *);
 static int (__cdecl *o_fopen_s)(void **, const char *, const char *);
@@ -46,6 +47,104 @@ static void trace(const char *what, const char *from, const char *to)
 {
     if (!g_test) return;
     if (InterlockedIncrement(&g_logged) <= 300) hl_log("vfs: %s %s -> %s", what, from, to);
+}
+
+/* ---- write audit (test mode): logs\writes.log ----
+ * Every call that can create/change/delete a file, once per (api, module,
+ * final path): where it was asked for and where it really goes. Verdict:
+ * MYGAMES, HLDIR (must never happen), NOOP (_mkdir of the existing HL dir) or
+ * OTHER (outside both, e.g. %TEMP% or Steam's own logs). */
+static HANDLE g_audit = INVALID_HANDLE_VALUE;
+static CRITICAL_SECTION g_audit_cs;
+static unsigned g_audit_seen[4096];
+static int g_audit_n;
+static volatile LONG g_hl_writes; /* writes that still went into the HL dir (all modes) */
+
+static unsigned fnv(unsigned h, const void *p, size_t n)
+{
+    const unsigned char *b = (const unsigned char *)p;
+    while (n--) { h ^= *b++; h *= 16777619u; }
+    return h;
+}
+
+static void audit_open(const wchar_t *mygames)
+{
+    wchar_t p[MAX_PATH];
+    InitializeCriticalSection(&g_audit_cs);
+    if (!g_test || !mygames || !*mygames) return;
+    _snwprintf(p, MAX_PATH, L"%ls\\logs\\writes.log", mygames);
+    g_audit = CreateFileW(p, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (g_audit != INVALID_HANDLE_VALUE) {
+        static const char hdr[] = "# api\tmodule\tverdict\tactual path\trequested path\r\n";
+        DWORD w;
+        WriteFile(g_audit, hdr, sizeof hdr - 1, &w, NULL);
+    }
+}
+
+static const char *module_of(const void *addr)
+{
+    static char ring[4][MAX_PATH];
+    static volatile LONG idx;
+    char *b = ring[(unsigned)InterlockedIncrement(&idx) & 3], *s;
+    HMODULE m = NULL;
+    if (!addr || !GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                     (LPCSTR)addr, &m) || !GetModuleFileNameA(m, b, MAX_PATH))
+        return "-";
+    s = strrchr(b, '\\');
+    return s ? s + 1 : b;
+}
+
+/* actual: where the call goes; requested: what the caller asked (may equal actual). */
+static int mkdir_of_hldir(const char *what, const wchar_t *full);
+static void audit(const char *api, const char *mod, const wchar_t *actual, const wchar_t *requested)
+{
+    char line[2600];
+    const char *verdict;
+    unsigned h;
+    int i, n;
+    DWORD w;
+    if (!actual || !*actual) return;
+    if (actual[0] == L'\\' && actual[1] == L'\\' && (actual[2] == L'?' || actual[2] == L'.') && !(actual[4] && actual[5] == L':'))
+        return; /* devices (HID, pipes), not files */
+    if (mkdir_of_hldir(api, actual)) {
+        verdict = "NOOP"; /* creating the existing HL dir itself */
+    } else if (g_hldir[0] && hl_path_under(actual, g_hldir)) {
+        verdict = "HLDIR";
+        if (InterlockedIncrement(&g_hl_writes) <= 50)
+            hl_log("vfs: WARNING %s (%s) writes into the Half-Life dir: %s", api, mod, hl_u8(actual));
+    } else {
+        verdict = g_mygames[0] && hl_path_under(actual, g_mygames) ? "MYGAMES" : "OTHER";
+    }
+    if (g_audit == INVALID_HANDLE_VALUE) return;
+    h = fnv(2166136261u, api, strlen(api));
+    h = fnv(h, mod, strlen(mod));
+    h = fnv(h, actual, wcslen(actual) * sizeof(wchar_t));
+    EnterCriticalSection(&g_audit_cs);
+    for (i = 0; i < g_audit_n; i++) if (g_audit_seen[i] == h) break;
+    if (i == g_audit_n && g_audit_n < 4096) {
+        g_audit_seen[g_audit_n++] = h;
+        n = snprintf(line, sizeof line, "%s\t%s\t%s\t%s\t%s\r\n", api, mod, verdict, hl_u8(actual),
+                     requested && wcscmp(requested, actual) ? hl_u8(requested) : "=");
+        if (n > 0) WriteFile(g_audit, line, (DWORD)(n < (int)sizeof line ? n : (int)sizeof line - 1), &w, NULL);
+    }
+    LeaveCriticalSection(&g_audit_cs);
+}
+
+/* _mkdir/CreateDirectory of the HL dir itself (the engine creates every
+ * component of "<HL>\hlmod\SAVE\"): it exists, so the call changes nothing. */
+static int mkdir_of_hldir(const char *what, const wchar_t *full)
+{
+    size_t n = wcslen(g_hldir), m = wcslen(full);
+    while (m > n && (full[m - 1] == L'\\' || full[m - 1] == L'/')) m--;
+    return (strstr(what, "mkdir") || strstr(what, "CreateDirectory")) && m == n && hl_path_under(full, g_hldir);
+}
+
+/* A write below the HL dir that hl_vfs_map could not place (path too long) is
+ * refused: it is sent to a name that cannot be created ('<' '>' are invalid). */
+static void refused_path(wchar_t *out, size_t cap)
+{
+    _snwprintf(out, cap, L"%ls\\cache\\refused<>", g_mygames[0] ? g_mygames : L"C:");
+    out[cap - 1] = 0;
 }
 
 /* exists() for hl_vfs_map: for a wildcard pattern (FindFirstFile) check its dir. */
@@ -96,15 +195,36 @@ static const char *map_path(const char *p, char *buf, size_t cap, const char *wh
     c.usercfg = g_usercfg;
     c.mygames = g_mygames;
     if (!hl_vfs_map(full, &c, write, path_exists, out, 1024)) {
-        if (write && hl_path_under(full, g_hldir))
-            hl_log("vfs: WARNING %s writes into the Half-Life dir: %s", what, hl_u8(full));
-        return p;
-    }
-    if (!WideCharToMultiByte(CP_ACP, 0, out, -1, buf, (int)cap, NULL, &lossy) || lossy) {
-        hl_log("vfs: cannot express %s in the ANSI code page, not rewritten", hl_u8(out));
-        return p;
+        if (!write) return p;
+        if (!hl_path_under(full, g_hldir)) { audit(what, "game", full, NULL); return p; }
+        if (mkdir_of_hldir(what, full)) return p; /* the HL dir exists: creating it changes nothing */
+        hl_log("vfs: REFUSED %s into the Half-Life dir (no My Games path for it): %s", what, hl_u8(full));
+        refused_path(out, 1024);
     }
     if (write) make_parents(out);
+    if (!WideCharToMultiByte(CP_ACP, 0, out, -1, buf, (int)cap, NULL, &lossy) || lossy) {
+        /* My Games path not expressible in the ANSI code page (e.g. a user name with
+         * such characters): use the 8.3 name of the (existing) parent dir. */
+        wchar_t dir[1024], sh[1024], *slash;
+        wcscpy(dir, out);
+        slash = wcsrchr(dir, L'\\');
+        lossy = TRUE;
+        if (slash) {
+            *slash = 0;
+            if (GetShortPathNameW(dir, sh, 1024) && wcslen(sh) + wcslen(slash + 1) + 2 < 1024) {
+                wcscat(sh, L"\\");
+                wcscat(sh, slash + 1);
+                lossy = FALSE;
+                if (!WideCharToMultiByte(CP_ACP, 0, sh, -1, buf, (int)cap, NULL, &lossy)) lossy = TRUE;
+            }
+        }
+        if (lossy) {
+            hl_log("vfs: cannot express %s in the ANSI code page%s", hl_u8(out), write ? "; write refused" : "");
+            if (!write) return p;
+            if (cap > 0) { strncpy(buf, "<refused>", cap - 1); buf[cap - 1] = 0; }
+        }
+    }
+    if (write) audit(what, "game", out, full);
     trace(what, p, buf);
     return buf;
 }
@@ -170,20 +290,27 @@ static const wchar_t *map_pathw(const wchar_t *p, wchar_t *buf, size_t cap, cons
     hl_vfs_cfg c;
     DWORD n;
     if (!p || !*p || !g_hldir[0]) return p;
-    if (p[0] == L'\\' && p[1] == L'\\' && (p[2] == L'?' || p[2] == L'.') && p[3] == L'\\') return p; /* \\?\ device paths */
-    n = GetFullPathNameW(p, 1024, full, NULL);
-    if (n == 0 || n >= 1024) return p;
+    if (p[0] == L'\\' && p[1] == L'\\' && (p[2] == L'?' || p[2] == L'.') && p[3] == L'\\') {
+        /* \\?\C:\... is still a file path (map it); other device paths are not. */
+        if (p[2] != L'?' || !p[4] || p[5] != L':' || wcslen(p + 4) >= 1024) return p;
+        wcscpy(full, p + 4);
+    } else {
+        n = GetFullPathNameW(p, 1024, full, NULL);
+        if (n == 0 || n >= 1024) return p;
+    }
     c.hldir = g_hldir;
     c.modroot = g_modroot;
     c.menu = g_menu;
     c.usercfg = g_usercfg;
     c.mygames = g_mygames;
     if (!hl_vfs_map(full, &c, write, path_exists, buf, cap)) {
-        if (write && hl_path_under(full, g_hldir))
-            hl_log("vfs: WARNING %s writes into the Half-Life dir: %s", what, hl_u8(full));
-        return p;
+        if (!write) return p;
+        if (!hl_path_under(full, g_hldir)) { audit(what, "game", full, NULL); return p; }
+        if (mkdir_of_hldir(what, full)) return p;
+        hl_log("vfs: REFUSED %s into the Half-Life dir (no My Games path for it): %s", what, hl_u8(full));
+        refused_path(buf, cap);
     }
-    if (write) make_parents(buf);
+    if (write) { make_parents(buf); audit(what, "game", buf, full); }
     if (g_test && InterlockedIncrement(&g_logged) <= 300) hl_log("vfs: %s %s -> %s", what, hl_u8(p), hl_u8(buf));
     return buf;
 }
@@ -243,13 +370,44 @@ static HANDLE WINAPI my_FindFirstFileExW(LPCWSTR p, FINDEX_INFO_LEVELS l, LPVOID
     return o_FindFirstFileExW(map_pathw(p, b, 1024, "FindFirstFileExW", 0), l, d, s, f, fl);
 }
 
+/* hw.dll (fase 0: one call site, 0x101e12b0): OpenFile(path, &ofs, OF_READ),
+ * then CreateFileMappingA(PAGE_READONLY) + MapViewOfFile(FILE_MAP_READ) on that
+ * handle. Read-only today, but mapped like every other open so the read sees the
+ * same file as fopen would, and a write/create/delete style can never reach the
+ * HL dir. */
+static HFILE (WINAPI *o_OpenFile)(LPCSTR, LPOFSTRUCT, UINT);
+static HANDLE (WINAPI *o_CreateFileMappingA)(HANDLE, LPSECURITY_ATTRIBUTES, DWORD, DWORD, DWORD, LPCSTR);
+static HFILE WINAPI my_OpenFile(LPCSTR p, LPOFSTRUCT ofs, UINT style)
+{
+    char b[1024];
+    int write = (style & (OF_WRITE | OF_READWRITE | OF_CREATE | OF_DELETE)) != 0;
+    return o_OpenFile(map_path(p, b, sizeof b, "OpenFile", write), ofs, style);
+}
+/* No path here, only a handle: check where that handle points. A writable
+ * mapping of a file in the HL dir would be a write we cannot redirect. */
+static HANDLE WINAPI my_CreateFileMappingA(HANDLE f, LPSECURITY_ATTRIBUTES sa, DWORD prot, DWORD hi, DWORD lo, LPCSTR name)
+{
+    DWORD base = prot & 0xff;
+    if (f && f != INVALID_HANDLE_VALUE &&
+        (base == PAGE_READWRITE || base == PAGE_EXECUTE_READWRITE || base == PAGE_WRITECOPY || base == PAGE_EXECUTE_WRITECOPY)) {
+        wchar_t p[1024];
+        DWORD n = GetFinalPathNameByHandleW(f, p, 1024, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (n && n < 1024) {
+            const wchar_t *q = (p[0] == L'\\' && p[1] == L'\\' && p[2] == L'?' && p[3] == L'\\') ? p + 4 : p;
+            if (base == PAGE_READWRITE || base == PAGE_EXECUTE_READWRITE) audit("CreateFileMappingA", "game", q, NULL);
+            else if (g_test) hl_log("vfs: CreateFileMappingA copy-on-write view of %s (file unchanged)", hl_u8(q));
+        }
+    }
+    return o_CreateFileMappingA(f, sa, prot, hi, lo, name);
+}
+
 #define K32(n) o_##n = (void *)GetProcAddress(k32, #n)
 static void init_win32(HMODULE k32)
 {
     K32(CreateFileW); K32(CreateFileA); K32(CreateDirectoryW); K32(CreateDirectoryA);
     K32(DeleteFileW); K32(DeleteFileA); K32(RemoveDirectoryW); K32(MoveFileExW); K32(MoveFileA);
     K32(GetFileAttributesW); K32(GetFileAttributesA); K32(GetFileAttributesExW);
-    K32(FindFirstFileW); K32(FindFirstFileExW);
+    K32(FindFirstFileW); K32(FindFirstFileExW); K32(OpenFile); K32(CreateFileMappingA);
 }
 #define HK(n) n_ += hl_iat_hook(m, "kernel32.dll", #n, (void *)my_##n, NULL)
 static int hook_win32(HMODULE m)
@@ -258,8 +416,93 @@ static int hook_win32(HMODULE m)
     HK(CreateFileW); HK(CreateFileA); HK(CreateDirectoryW); HK(CreateDirectoryA);
     HK(DeleteFileW); HK(DeleteFileA); HK(RemoveDirectoryW); HK(MoveFileExW); HK(MoveFileA);
     HK(GetFileAttributesW); HK(GetFileAttributesA); HK(GetFileAttributesExW);
-    HK(FindFirstFileW); HK(FindFirstFileExW);
+    HK(FindFirstFileW); HK(FindFirstFileExW); HK(OpenFile); HK(CreateFileMappingA);
     return n_;
+}
+
+/* ---- guard for modules OUTSIDE the HL dir (fase 3) ----
+ * Steam's own DLLs (steamclient, GameOverlayRenderer, tier0_s, vstdlib_s) and
+ * ucrtbase (which does the real work for every fopen, including ones the IAT
+ * hooks above miss because a pointer came from GetProcAddress) are not part of
+ * the file layer: reads go through untouched. Only a WRITE below the HL dir is
+ * redirected like in the game modules; in test mode every write is audited. */
+static int is_write_open(DWORD access, DWORD disp) { return create_writes(access, disp); }
+
+static const wchar_t *guard_map(const wchar_t *p, wchar_t *buf, size_t cap, const char *api, const void *caller, int write)
+{
+    wchar_t full[1024];
+    hl_vfs_cfg c;
+    DWORD n;
+    const wchar_t *src = p;
+    if (!write || !p || !*p) return p;
+    if (p[0] == L'\\' && p[1] == L'\\' && (p[2] == L'?' || p[2] == L'.') && p[3] == L'\\') {
+        if (p[2] != L'?' || !p[4] || p[5] != L':' || wcslen(p + 4) >= 1024) return p; /* pipes, devices */
+        wcscpy(full, p + 4);
+    } else {
+        n = GetFullPathNameW(p, 1024, full, NULL);
+        if (n == 0 || n >= 1024) return p;
+    }
+    if (g_hldir[0] && hl_path_under(full, g_hldir) && !mkdir_of_hldir(api, full)) {
+        c.hldir = g_hldir;
+        c.modroot = g_modroot;
+        c.menu = g_menu;
+        c.usercfg = g_usercfg;
+        c.mygames = g_mygames;
+        if (!hl_vfs_map(full, &c, 1, path_exists, buf, cap)) refused_path(buf, cap);
+        make_parents(buf);
+        hl_log("vfs: guard redirected a %s by %s from the Half-Life dir: %s -> %s", api, module_of(caller), hl_u8(full), hl_u8(buf));
+        audit(api, module_of(caller), buf, full);
+        return buf;
+    }
+    if (g_test) audit(api, module_of(caller), full, src);
+    return p;
+}
+
+static HANDLE WINAPI g_CreateFileW(LPCWSTR p, DWORD a, DWORD s, LPSECURITY_ATTRIBUTES sa, DWORD d, DWORD f, HANDLE t)
+{
+    wchar_t b[1024];
+    return o_CreateFileW(guard_map(p, b, 1024, "CreateFileW", __builtin_return_address(0), is_write_open(a, d)), a, s, sa, d, f, t);
+}
+static HANDLE WINAPI g_CreateFileA(LPCSTR p, DWORD a, DWORD s, LPSECURITY_ATTRIBUTES sa, DWORD d, DWORD f, HANDLE t)
+{
+    wchar_t w[1024], b[1024];
+    const wchar_t *r;
+    if (!p || !is_write_open(a, d) || !MultiByteToWideChar(CP_ACP, 0, p, -1, w, 1024))
+        return o_CreateFileA(p, a, s, sa, d, f, t);
+    r = guard_map(w, b, 1024, "CreateFileA", __builtin_return_address(0), 1);
+    return r == w ? o_CreateFileA(p, a, s, sa, d, f, t) : o_CreateFileW(r, a, s, sa, d, f, t);
+}
+static BOOL WINAPI g_DeleteFileW(LPCWSTR p)
+{
+    wchar_t b[1024];
+    return o_DeleteFileW(guard_map(p, b, 1024, "DeleteFileW", __builtin_return_address(0), 1));
+}
+static BOOL WINAPI g_CreateDirectoryW(LPCWSTR p, LPSECURITY_ATTRIBUTES sa)
+{
+    wchar_t b[1024];
+    return o_CreateDirectoryW(guard_map(p, b, 1024, "CreateDirectoryW", __builtin_return_address(0), 1), sa);
+}
+static BOOL WINAPI g_MoveFileExW(LPCWSTR a, LPCWSTR z, DWORD f)
+{
+    wchar_t b1[1024], b2[1024];
+    const void *ra = __builtin_return_address(0);
+    return o_MoveFileExW(guard_map(a, b1, 1024, "MoveFileExW", ra, 1), z ? guard_map(z, b2, 1024, "MoveFileExW", ra, 1) : z, f);
+}
+
+int hl_vfs_guard_module(HMODULE m)
+{
+    static const char *dlls[] = { "kernel32.dll", "api-ms-win-core-file-l1-1-0.dll", "api-ms-win-core-file-l1-2-0.dll",
+                                  "api-ms-win-core-file-l1-2-1.dll", "api-ms-win-core-file-l2-1-0.dll" };
+    int i, n = 0;
+    if (!g_vfs_ready || !o_CreateFileW) return 0;
+    for (i = 0; i < (int)(sizeof dlls / sizeof *dlls); i++) {
+        n += hl_iat_hook(m, dlls[i], "CreateFileW", (void *)g_CreateFileW, NULL);
+        n += hl_iat_hook(m, dlls[i], "CreateFileA", (void *)g_CreateFileA, NULL);
+        n += hl_iat_hook(m, dlls[i], "DeleteFileW", (void *)g_DeleteFileW, NULL);
+        n += hl_iat_hook(m, dlls[i], "CreateDirectoryW", (void *)g_CreateDirectoryW, NULL);
+        n += hl_iat_hook(m, dlls[i], "MoveFileExW", (void *)g_MoveFileExW, NULL);
+    }
+    return n;
 }
 
 /* ---- registry ---- */
@@ -313,7 +556,6 @@ static LSTATUS WINAPI my_RegOpenKeyA(HKEY k, LPCSTR s, PHKEY out)
 #define CRT_STDIO "api-ms-win-crt-stdio-l1-1-0.dll"
 #define CRT_FS "api-ms-win-crt-filesystem-l1-1-0.dll"
 
-static int g_vfs_ready;
 
 void hl_vfs_init(const wchar_t *hldir, const wchar_t *modroot, const wchar_t *menu,
                  const wchar_t *mygames, int test)
@@ -333,6 +575,7 @@ void hl_vfs_init(const wchar_t *hldir, const wchar_t *modroot, const wchar_t *me
     if (menu) wcsncpy(g_menu, menu, MAX_PATH - 1);
     if (!GetEnvironmentVariableW(L"HLMOD_USERCFG", g_usercfg, MAX_PATH)) g_usercfg[0] = 0;
     if (mygames) wcsncpy(g_mygames, mygames, MAX_PATH - 1);
+    audit_open(g_mygames);
     if (mygames && *mygames) _snwprintf(g_hive, MAX_PATH, L"%ls\\config\\registry.hiv", mygames);
     if (crt) {
         o_fopen = (void *)GetProcAddress(crt, "fopen");
