@@ -8,8 +8,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wctype.h>
 #include "hlmod_common.h"
 #include "hlmod_core.h"
+#include "hlmod_net.h"
 #include "updater.h"
 #include "testwin.h"
 #include "migrate.h"
@@ -27,6 +29,8 @@ typedef struct {
     wchar_t script[MAX_PATH];   /* test: HLMOD_TEST_SCRIPT */
     int quit_after;            /* seconds; 0 = run until the game exits */
     wchar_t capture[MAX_PATH]; /* .bmp of the game window just before quitting */
+    wchar_t profile[32];        /* test: second instance, My Games\Half-Life-test-<profile> */
+    wchar_t gamedir[32];        /* test: other -game (compatibility checks); default hlmod */
     wchar_t pass[1024]; /* extra args for hl.exe (after "--") */
 } options;
 
@@ -51,6 +55,9 @@ static const wchar_t *HELP =
     L"                         terminate it after 20 s if it is still running)\n"
     L"  --capture <file.bmp>   with --quit-after: save ONLY the game window (PrintWindow)\n"
     L"  --script <file>        test mode: timed console commands (\"[L]<sec> <command>\")\n"
+    L"  --profile <name>       test mode: separate profile My Games\\Half-Life-test-<name> and a\n"
+    L"                         second game instance next to the first (listen server + client)\n"
+    L"  --gamedir <dir>        test mode: start with -game <dir> instead of hlmod (compat tests)\n"
     L"  --version              print the mod version\n"
     L"  -- <args...>           passed on to hl.exe\n";
 
@@ -183,7 +190,9 @@ static void build_hl_args(const options *o, const wchar_t *video, wchar_t *cmd, 
     /* -steam: without it hl.exe hands the start over to steam.exe
      * ("-applaunch 70", via HKCU\Software\Valve\Steam\TempAppCmdLine) and exits,
      * so the hook would end up in a process that quits (fase 0, hl.exe 0x402720). */
-    _snwprintf(cmd, cap, L"\"%ls\" -steam -game hlmod%ls", hl_exe, video);
+    /* -insecure: no VAC on servers this mod hosts. The hook is injected into the
+     * game, so the mod never takes part in VAC-secured play (docs/design.md). */
+    _snwprintf(cmd, cap, L"\"%ls\" -steam -game %ls -insecure%ls", hl_exe, o->gamedir[0] ? o->gamedir : L"hlmod", video);
     if (o->mute) wcscat(cmd, L" -nosound");
     if (o->test) wcscat(cmd, L" -nojoy -novid -condebug");
     if (o->no_input || o->test) wcscat(cmd, L" -nomousegrab +m_rawinput 0");
@@ -245,6 +254,8 @@ static int parse_args(int argc, wchar_t **argv, options *o)
         else if (!wcscmp(a, L"--quit-after") && i + 1 < argc) o->quit_after = _wtoi(argv[++i]);
         else if (!wcscmp(a, L"--capture") && i + 1 < argc) wcsncpy(o->capture, argv[++i], MAX_PATH - 1);
         else if (!wcscmp(a, L"--script") && i + 1 < argc) wcsncpy(o->script, argv[++i], MAX_PATH - 1);
+        else if (!wcscmp(a, L"--profile") && i + 1 < argc) wcsncpy(o->profile, argv[++i], 31);
+        else if (!wcscmp(a, L"--gamedir") && i + 1 < argc) wcsncpy(o->gamedir, argv[++i], 31);
         else if (!wcscmp(a, L"--width") && i + 1 < argc) o->width = _wtoi(argv[++i]);
         else if (!wcscmp(a, L"--height") && i + 1 < argc) o->height = _wtoi(argv[++i]);
         else if (!wcscmp(a, L"--fps-max") && i + 1 < argc) o->fps_max = _wtoi(argv[++i]);
@@ -269,6 +280,12 @@ static int parse_args(int argc, wchar_t **argv, options *o)
         return 0;
     }
     if (o->vsync != -2 && (o->vsync < -1 || o->vsync > 1)) { fprintf(stderr, "--vsync must be -1, 0 or 1\n"); return 0; }
+    if ((o->profile[0] || o->gamedir[0]) && !o->test) { fprintf(stderr, "--profile and --gamedir are test options (need --test)\n"); return 0; }
+    {
+        const wchar_t *c;
+        for (c = o->profile; *c; c++) if (!iswalnum(*c)) { fprintf(stderr, "--profile: letters and digits only\n"); return 0; }
+        for (c = o->gamedir; *c; c++) if (!iswalnum(*c) && *c != L'_') { fprintf(stderr, "--gamedir: letters, digits, _\n"); return 0; }
+    }
     return 1;
 }
 
@@ -294,6 +311,37 @@ static int write_usercfg(const hl_settings *s, int refresh, const wchar_t *mygam
     if (f == INVALID_HANDLE_VALUE) return 0;
     ok = WriteFile(f, text, (DWORD)strlen(text), &w, NULL) && w == strlen(text);
     CloseHandle(f);
+    return ok;
+}
+
+/* cache\generated\GameMenu.res = the installed valve\resource\GameMenu.res
+ * (read at runtime, never copied into the repo) + "Steam lobbies" and
+ * "Invite friends" before Options. The hook serves it for
+ * hlmod\resource\GameMenu.res. */
+static int write_gamemenu(const wchar_t *hl_dir, const wchar_t *mygames, wchar_t out[MAX_PATH])
+{
+    static const hl_menu_item items[] = {
+        { "Steam lobbies", "engine hlmod_lobbies", 0, 0 },
+        { "Invite friends", "engine hlmod_invite", 1, 1 },
+    };
+    wchar_t p[MAX_PATH];
+    char *src, *menu;
+    HANDLE f;
+    DWORD w;
+    int ok;
+    _snwprintf(p, MAX_PATH, L"%ls\\valve\\resource\\GameMenu.res", hl_dir);
+    if (!(src = read_all(p, NULL))) { hl_log("menu: cannot read %s; no lobby items", hl_u8(p)); return 0; }
+    menu = hl_gamemenu_add_items(src, items, 2, "OpenOptionsDialog");
+    free(src);
+    if (!menu) { hl_log("menu: GameMenu.res not understood; no lobby items"); return 0; }
+    _snwprintf(p, MAX_PATH, L"%ls\\cache\\generated", mygames);
+    CreateDirectoryW(p, NULL);
+    _snwprintf(out, MAX_PATH, L"%ls\\GameMenu.res", p);
+    f = CreateFileW(out, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    ok = f != INVALID_HANDLE_VALUE && WriteFile(f, menu, (DWORD)strlen(menu), &w, NULL) && w == strlen(menu);
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    free(menu);
+    if (ok) hl_log("menu: GameMenu.res with Steam lobbies / Invite friends -> %s", hl_u8(out));
     return ok;
 }
 
@@ -395,6 +443,14 @@ int wmain(int argc, wchar_t **argv)
     if ((p = wcsrchr(modroot, L'\\')) != NULL) *p = 0; /* launcher\ -> mod root */
 
     if (!hl_mygames_dir(mygames, o.test)) { fprintf(stderr, "cannot determine Documents\\My Games\n"); return EXIT_START; }
+    if (o.profile[0]) { /* test: own profile for a second instance */
+        static const wchar_t *sub[] = { L"config", L"saves", L"logs", L"cache" };
+        size_t i;
+        wcscat(mygames, L"-");
+        wcscat(mygames, o.profile);
+        CreateDirectoryW(mygames, NULL);
+        for (i = 0; i < 4; i++) { wchar_t d[MAX_PATH]; _snwprintf(d, MAX_PATH, L"%ls\\%ls", mygames, sub[i]); CreateDirectoryW(d, NULL); }
+    }
     hl_log_open(mygames, L"launcher", 1);
     hl_log("hlmod %s starting%s", HLMOD_VERSION_FULL, o.test ? " (test mode)" : "");
 
@@ -444,7 +500,11 @@ int wmain(int argc, wchar_t **argv)
     SetEnvironmentVariableW(L"HLMOD_MOD_ROOT", modroot);
     SetEnvironmentVariableW(L"HLMOD_MYGAMES", mygames);
     SetEnvironmentVariableW(L"HLMOD_USERCFG", usercfg[0] ? usercfg : NULL);
-    SetEnvironmentVariableW(L"HLMOD_MENU_FILE", NULL); /* version is drawn by the hook now, no GameMenu.res item */
+    {
+        wchar_t menu[MAX_PATH];
+        SetEnvironmentVariableW(L"HLMOD_MENU_FILE", write_gamemenu(hl_dir, mygames, menu) ? menu : NULL);
+    }
+    SetEnvironmentVariableW(L"HLMOD_TEST_INSTANCE", o.profile[0] ? o.profile : NULL);
     {
         wchar_t hs[16];
         _snwprintf(hs, 16, L"%d", st.hud_scale);
