@@ -2,7 +2,7 @@
 
 Half-Life modernisering (mod-laag bovenop vanilla) voor TwoFly. Basis is de Steam-build (AppID 70, protocol 48), alleen Half-Life (`valve`).
 
-**Status: fase 2 (v0.2.0).** De launcher start de Steam-`hl.exe` met de eigen gamemap `hlmod`. De hook legt een bestandslaag over de HL-map: alles wat de game schrijft, gaat naar My Games. Het versienummer staat klein rechtsonder in het hoofdmenu. Daarnaast:
+**Status: fase 3 (v0.3.0).** De launcher start de Steam-`hl.exe` met de eigen gamemap `hlmod`. De hook legt een bestandslaag over de HL-map: alles wat de game schrijft (saves, config, screenshots, demo's, spray-cache, logs, CEF-cache) gaat naar `Documenten\My Games\Half-Life\`; de Half-Life-map blijft ongewijzigd. Saves en config van een bestaande installatie worden bij de eerste start één keer overgenomen. Het versienummer staat klein rechtsonder in het hoofdmenu. Daarnaast:
 - vrije resoluties, ook ultrawide (Hor+-FOV);
 - windowed, borderless en fullscreen, onthouden in `launcher.json`;
 - hoge framerates (gemeten: spelsnelheid gelijk van 60 tot ~870 fps);
@@ -16,8 +16,8 @@ Half-Life modernisering (mod-laag bovenop vanilla) voor TwoFly. Basis is de Stea
 
 | Map | Wat |
 |---|---|
-| `src/launcher/` | `hlmod.exe`: zoekt Half-Life, werkt zichzelf bij, start `hl.exe -game hlmod` en injecteert de hook |
-| `src/hook/` | `hlmod_hook.dll`: bestandslaag + register naar My Games; engine-koppeling (versielabel, HUD-schaling, afsluiten, testscript); testmodus-bewaking (geen focus, geen muis/toetsenbord, geen geluid) |
+| `src/launcher/` | `hlmod.exe`: zoekt Half-Life, werkt zichzelf bij, neemt eenmalig saves/config over, start `hl.exe -game hlmod` en injecteert de hook |
+| `src/hook/` | `hlmod_hook.dll`: bestandslaag + register naar My Games, schrijfbewaking voor Steam-DLL's in het proces; engine-koppeling (versielabel, HUD-schaling, afsluiten, testscript); testmodus-bewaking (geen focus, geen muis/toetsenbord, geen geluid) |
 | `src/core/` | pure hulpcode (semver, checksums, SHA-256, JSON, VDF, GameMenu, pad-mapping, launcher-instellingen) + logging |
 | `game/hlmod/` | de gamemap (`liblist.gam`, `fallback_dir "valve"`) |
 | `tests/` | unit-tests, hook-smoketest, e2e-test van de updater (lokale nep-API) |
@@ -29,7 +29,7 @@ Windows, PowerShell, llvm-mingw (clang, target `i686-w64-mingw32`; hl.exe is 32-
 
 ```powershell
 .\build.ps1            # dev-build, draait de tests
-.\build.ps1 -Release   # versielabel "mod v0.2.0 (hash)" i.p.v. "mod v0.2.0-dev+hash"
+.\build.ps1 -Release   # versielabel "mod v0.3.0 (hash)" i.p.v. "mod v0.3.0-dev+hash"
 .\tests\e2e_update.ps1 # updater tegen een lokale nep-GitHub (na build.ps1)
 ```
 
@@ -58,7 +58,7 @@ hlmod.exe --test --width 1280 --height 548 --script s.txt --quit-after 30   # 21
   | `vsync` | -1 = instelling van de game laten staan; 0 = uit; 1 = aan | -1 |
 
   Opties op de opdrachtregel worden daar ook opgeslagen. `fps_max` en `vsync` gaan via een gegenereerde `userconfig.cfg`. Eigen console-regels zet je in `config\userconfig.cfg`; die worden erachter geplakt.
-- **Versie:** klein rechtsonder in het hoofdmenu (en als het menu of de console over het spel staat), bv. `mod v0.2.0-dev+abc1234`. Niet klikbaar.
+- **Versie:** klein rechtsonder in het hoofdmenu (en als het menu of de console over het spel staat), bv. `mod v0.3.0-dev+abc1234`. Niet klikbaar.
 - **Afsluiten:** het kruisje of Alt+F4 voert `quit` uit in de game, ook met een geladen map. Zie [docs/design.md](docs/design.md#afsluitcrash-wm_close-met-een-geladen-map).
 - `--test` (impliceert `--mute --no-input-capture`, altijd een venster, nooit fullscreen):
   - opdrachtregel `-windowed -width 1280 -height 720 -forceres -nosound -nojoy -novid -condebug -nomousegrab +m_rawinput 0`;
@@ -69,7 +69,18 @@ hlmod.exe --test --width 1280 --height 548 --script s.txt --quit-after 30   # 21
 
   Details: [docs/design.md](docs/design.md#testmodus-agentsmd-sectie-8).
 - `--no-update` of `HLMOD_NO_UPDATE=1`: geen update-controle. `--dry-run` toont alleen de opdrachtregel en start niets.
-- Logs, config, saves, cache en het register (`config\registry.hiv`) staan in `Documenten\My Games\Half-Life\`. Het pad komt van `SHGetKnownFolderPath`. Er komt niets naast de exe en niets in de Half-Life-map.
+- **Opslag** (AGENTS.md 5.4), alles in `Documenten\My Games\Half-Life\` (pad via `SHGetKnownFolderPath`, dus ook als Documenten naar OneDrive wijst):
+
+  | Map | Inhoud |
+  |---|---|
+  | `config\` | `launcher.json`, `config.cfg`, eigen `userconfig.cfg`, `writecfg`-bestanden, `voice_ban.dt`, gekozen spray (`tempdecal.wad`), `platform\` (serverbrowser), `registry.hiv` (de HL-registerinstellingen), `migration.txt` |
+  | `saves\` | saves, `screenshots\`, `demos\` |
+  | `logs\` | `launcher.log`, `hook.log`, `qconsole.log`, `debug.log` (testmodus ook `writes.log`) |
+  | `cache\` | `custom.hpk` (sprays), `htmlcache\`, `downloads\`, `generated\`, `update\`, `overlay\` (overige schrijfacties van de engine) |
+
+  Er komt niets naast de exe en niets in de Half-Life-map; ook `HKCU\Software\Valve\Half-Life` blijft ongemoeid.
+- **Migratie:** bij de eerste start kopieert de launcher `valve\SAVE\*`, `valve\config.cfg` en `valve\userconfig.cfg` van de bestaande installatie naar `saves\` en `config\`. Hij leest daar alleen en overschrijft niets in My Games. Daarna staat er `config\migration.txt`; verwijder dat om het opnieuw te doen. Een profiel in de oude indeling (`game\`, v0.1/v0.2) wordt naar de nieuwe mappen verplaatst.
+- **Steam Cloud:** Half-Life synchroniseert via Steam Auto-Cloud alleen `valve\SAVE` en `valve\*.cfg` in de installatiemap. De saves van de mod staan in My Games en gaan dus **niet** mee in de Steam Cloud. De mod raakt de cloud-saves van vanilla ook niet aan. Zie [docs/design.md](docs/design.md#steam-cloud-appid-70).
 
 ## Licentie
 

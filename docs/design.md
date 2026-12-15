@@ -1,4 +1,4 @@
-# Ontwerp (fase 1 skelet + fase 2 beeld)
+# Ontwerp (fase 1 skelet, fase 2 beeld, fase 3 opslag)
 
 Bron: het projectplan en de projectregels van de eigenaar (niet in deze repo). De Steam-build (AppID 70, buildid 15961492, protocol 48, engine-build 10210) is statisch onderzocht (fase 0) en in fase 1 en 2 echt getest in de testmodus, op een kopie van de Steam-installatie.
 
@@ -24,15 +24,20 @@ llvm-mingw (clang 23, `i686-w64-mingw32`, statisch gelinkt, UCRT). Gekozen boven
 | `hlmod\resource\GameMenu.res` | `HLMOD_MENU_FILE` als die gezet is (sinds fase 2 niet meer: het versielabel is een overlay) |
 | `hlmod\userconfig.cfg` (lezen) | `My Games\...\cache\generated\userconfig.cfg` (`HLMOD_USERCFG`, zie fase 2) |
 | `hlmod\SAVE\...` | `My Games\...\saves\...` |
-| `qconsole.log` | `My Games\...\logs\qconsole.log` |
-| `platform\config\...` | `My Games\...\config\platform\...` |
-| al het andere, bij schrijven (of lezen als het daar al bestaat) | overlay `My Games\...\game\<pad>` (bv. `game\hlmod\config.cfg`) |
+| `hlmod\*.cfg` (o.a. `config.cfg`, `writecfg`), `voice_ban.dt`, `tempdecal.wad` (gekozen spray) | `config\<naam>` |
+| `hlmod\custom.hpk` (+ tijdelijke `custom.hp2`) | `cache\<naam>` |
+| `hlmod\*.dem` (demo's) | `saves\demos\<naam>` |
+| `hlmod\*.bmp`, `hlmod\*.tga` (screenshots) | `saves\screenshots\<naam>` |
+| `qconsole.log`, `debug.log` | `logs\<naam>` |
+| `platform\config\...` | `config\platform\...` |
+| `htmlcache\...` (CEF) | `cache\htmlcache\...` |
+| `<x>_downloads\...` | `cache\downloads\<x>_downloads\...` |
+| al het andere | `cache\overlay\<pad>` (bv. `hl.exe` ruimt bij de start oude `.asi`/`opengl32.dll` op; `hlmod\maps\graphs\`) |
 | `hlmod\...` bij lezen | `<modroot>\hlmod\...`; bestaat het daar niet, dan valt de engine zelf terug op `valve` (`fallback_dir`) |
 
-De HL-map wordt dus nooit beschreven: ook verwijderen (`hl.exe` ruimt bij de start oude `.asi`/`opengl32.dll` op) en CEF-cache gaan naar de overlay. In de testmodus staat elke herschrijving in `logs\hook.log` (eerste 300), en een schrijfactie die toch in de HL-map belandt wordt altijd gelogd als `WARNING`.
+Alle doelen staan in `My Games\Half-Life\` (testmodus: `Half-Life-test\`), in `config\`, `saves\`, `logs\` of `cache\` (AGENTS.md 5.4). Behalve `SAVE`, de logs, `platform\config` en `htmlcache` werken de regels als overlay: schrijven gaat altijd naar My Games, lezen alleen als het bestand daar al bestaat (anders de mod of vanilla). De HL-map wordt nooit beschreven. Een schrijfactie in de HL-map die geen My Games-pad krijgt (alleen bij een te lang pad), wordt geweigerd en gelogd als `REFUSED`. In de testmodus staan de eerste 300 herschrijvingen in `logs\hook.log`.
 Register: `HKCU\Software\Valve\Half-Life\...` gaat naar een eigen hive `My Games\...\config\registry.hiv` (`RegLoadAppKey`), via hooks op `RegCreateKeyExA`/`RegOpenKeyExA`/`RegOpenKeyA`. De eigen HL-instellingen van de speler blijven onaangeraakt.
-Getest: menu en map `c1a0` laden met `-game hlmod` (assets en `hl.dll`/`client.dll` uit `valve`), vensternaam "Half-Life (mod)", test-install na de runs gelijk aan de vanilla, `HKCU\Software\Valve\Half-Life` bestaat nog steeds niet.
-Nog open (fase 3): migratie uit bestaande `valve\SAVE`, screenshots/demo's in eigen submappen, Steam Cloud van AppID 70, `OpenFile`/`CreateFileMappingA` in `hw.dll` (niet gehaakt, niet gezien in tests).
+Getest: menu en map `c1a0` laden met `-game hlmod` (assets en `hl.dll`/`client.dll` uit `valve`), vensternaam "Half-Life (mod)", test-install na de runs gelijk aan de vanilla, `HKCU\Software\Valve\Half-Life` bestaat nog steeds niet. Fase 3: zie "Fase 3: opslag en stateless" hieronder.
 Terugvaloptie als D tegenvalt: B zonder hardlinks, of A met uitdrukkelijk akkoord van de eigenaar.
 
 ## Versie in het hoofdmenu (AGENTS.md 5.3)
@@ -64,6 +69,7 @@ Voor tests: `HLMOD_UPDATE_API=http://127.0.0.1:<poort>` (alleen localhost wordt 
 - hook: `ClipCursor`, `SetCursorPos` (virtuele cursor: `GetCursorPos` geeft de laatst "gezette" positie, dus geen view-drift en de echte cursor beweegt niet), `SetCapture`, `RegisterRawInputDevices`, low-level `SetWindowsHookEx`, `SetForegroundWindow`/`SetActiveWindow`/`SetFocus`, `SystemParametersInfoA(SPI_SETMOUSE...)`, `SDL_SetRelativeMouseMode`/`SDL_SetWindowGrab`/`SDL_WarpMouseInWindow`/`SDL_GetRelativeMouseState` worden geneutraliseerd; `ShowWindow` toont zonder activeren en zet het venster onderaan de z-volgorde; `SetWindowPos` krijgt `SWP_NOACTIVATE`; `waveOutOpen`/`waveInOpen` falen;
 - launcher: dempt elke audiosessie van het proces (Windows onthoudt dat per exe-pad), controleert elke 250 ms dat het spel nooit het voorgrondvenster wordt en de cursor niet geklemd is, maakt met `--capture` een `PrintWindow` van **alleen** het spelvenster, stuurt na `--quit-after` seconden `WM_CLOSE` en beëindigt het proces (eigen PID) als het na 20 s nog draait.
 - `--script <bestand>` (alleen in de testmodus): regels `[L]<seconden> <console-commando>`, vanaf het eerste frame of (met `L`) vanaf het eerste frame met een geladen map. De hook voert ze uit via de engine (`ClientCmd`), nooit via toetsenbord- of muisinvoer. Eigen commando's: `hlmod_measure <naam>|off` (per frame: wandtijd, frame, client-tijd, positie van de speler naar `logs\measure-<naam>.csv`) en `hlmod_log <tekst>`.
+- Schrijf-audit (fase 3): elke schrijvende bestandsaanroep staat in `logs\writes.log`, met waar hij echt uitkomt (zie "Fase 3").
 - Afsluiten: zie "Afsluitcrash" hieronder; `WM_CLOSE` wordt nu `quit`.
 
 ## Fase 2: beeld (AGENTS.md 5.1)
@@ -142,11 +148,72 @@ Alleen in `hw.dll` worden vier imports gehaakt: `GetProcAddress`, `SDL_CreateWin
 - Het gamevenster meldt in elke run `DPI awareness 2`. De launcher heeft zelf een PerMonitorV2-manifest.
 - Dit scherm draait op 96 dpi (100%), dus het verschil in scherpte bij schaling is hier niet te zien.
 
+## Fase 3: opslag en stateless (AGENTS.md 5.4)
+
+### Welke schrijfpaden er waren en waar ze nu uitkomen
+
+Gemeten met de schrijf-audit (hieronder) in testruns met spelen, opslaan, laden, een screenshot, een demo opnemen en afspelen, een spray en `writecfg`:
+
+| Wat | Wie | Vanilla zou schrijven in | Nu |
+|---|---|---|---|
+| saves (`save`, autosave, `*.HL1/2/3`, ook verwijderen) | `hw.dll` | `<gamedir>\SAVE\` | `saves\` |
+| `config.cfg`, `writecfg <naam>`, `voice_ban.dt` | `hw.dll` | `<gamedir>\` | `config\` |
+| gekozen spray `tempdecal.wad` (lezen) | `hw.dll` | `<gamedir>\` | `config\` |
+| spray-cache `custom.hpk` (+ tijdelijk `custom.hp2`) | `hw.dll` | `<gamedir>\` | `cache\` |
+| screenshot (`HalfLife00.tga`, `<map>NNNN.bmp`) | `hw.dll` | `<gamedir>\` | `saves\screenshots\` |
+| demo (`record`) + tijdelijk `demoheader.dmf` | `hw.dll` | `<gamedir>\` | `saves\demos\`, `cache\overlay\hlmod\` |
+| node-graphs (`maps\graphs\`) | `hl.dll` via engine | `<gamedir>\maps\graphs\` | `cache\overlay\hlmod\maps\graphs\` |
+| `qconsole.log` (`-condebug`), `debug.log` | `hw.dll`, `hl.exe` | `<HL>\` | `logs\` |
+| `ServerBrowser.vdf`, `InGameDialogConfig.vdf` | `GameUI.dll`/`vgui2` | `<HL>\platform\config\` | `config\platform\` |
+| CEF-cache | `libcef.dll` | `<HL>\htmlcache\` | `cache\htmlcache\` |
+| downloads van servers | `FileSystem_Stdio.dll` | `<HL>\<gamedir>_downloads\` | `cache\downloads\` (alleen unit-getest; geen server in de testmodus) |
+| opruimen bij de start (`mssv*.asi`, `mp3dec.asi`, `opengl32.dll`, `steam_appid.txt`) | `hl.exe`, `hw.dll` | `<HL>\` (verwijderen) | `cache\overlay\` (bestaat daar niet: niets gebeurt) |
+| `ClientRegistry.blob` verwijderen | `steamclient.dll` (Steam-map, buiten de bestandslaag) | `<HL>\` | `cache\overlay\` via de schrijfbewaking |
+| `OpenFile` + `CreateFileMappingA` (één plek, `OF_READ` + `PAGE_READONLY`) | `hw.dll` | alleen lezen | nu ook gehaakt; een schrijvende stijl of een schrijfbare mapping van een bestand in de HL-map wordt gelogd |
+| `HKCU\Software\Valve\Half-Life\...` | `hw.dll`, `hl.exe` | register | `config\registry.hiv` |
+
+Buiten de HL-map en My Games (`OTHER` in de audit, verwacht en ongewijzigd t.o.v. vanilla): Steam schrijft zijn eigen logs en `config\config.vdf` in de Steam-map; CEF maakt tijdelijke `scoped_dir*` in `%TEMP%` en ruimt die zelf op; `_mkdir` van al bestaande bovenliggende mappen (geen wijziging); HID-apparaten (SDL) worden geopend, dat zijn geen bestanden.
+
+### Schrijf-audit en schrijfbewaking (`src/hook/vfs.c`)
+
+- **Audit (testmodus):** elke aanroep die een bestand kan maken, wijzigen of verwijderen, komt één keer (per API, module en pad) in `logs\writes.log`: API, module, oordeel (`MYGAMES`, `HLDIR`, `OTHER`, `NOOP`), het echte pad en het gevraagde pad. `HLDIR` mag nooit voorkomen; het wordt ook buiten de testmodus als `WARNING` in `hook.log` gezet. `NOOP` is `_mkdir` van de bestaande HL-map zelf (de engine maakt elk deel van `<HL>\hlmod\SAVE\` aan); dat verandert niets en wordt doorgelaten.
+- **Schrijfbewaking voor modules buiten de HL-map:** de bestandslaag zelf haakt alleen game-modules. Steam-DLL's in het proces (`steamclient.dll`, `GameOverlayRenderer.dll`, `tier0_s.dll`, `vstdlib_s.dll`, `crashhandler.dll`) en `ucrtbase.dll` (die doet het echte werk achter elke `fopen`, ook als een game-module een functiepointer via `GetProcAddress` haalde) krijgen een kleine bewaking op `CreateFileW/A`, `DeleteFileW`, `CreateDirectoryW` en `MoveFileExW` (via `kernel32` en de `api-ms-win-core-file-*`-sets). Lezen gaat ongewijzigd door; alleen een schrijfactie in de HL-map wordt omgeleid zoals in de bestandslaag. De rest van Windows wordt niet aangeraakt.
+- Een pad naar My Games dat niet in de ANSI-codepagina past (bv. een gebruikersnaam met zulke tekens), krijgt de 8.3-naam van de map; lukt dat niet, dan wordt de schrijfactie geweigerd in plaats van in de HL-map te belanden.
+
+### Migratie (`src/launcher/migrate.c`)
+
+Bij elke start, vóór de game start:
+1. **Oude indeling (v0.1/v0.2):** staat er nog `My Games\Half-Life\game\`, dan worden die bestanden verplaatst naar de nieuwe plek (bv. `game\hlmod\config.cfg` naar `config\config.cfg`; de rest naar `cache\overlay\`). Bestaat het doel al, dan gaat het oude bestand naar `cache\legacy\`.
+2. **Bestaande Half-Life-installatie, eenmalig:** `valve\SAVE\*` (zonder `steam_autocloud.vdf`), `valve\config.cfg` en `valve\userconfig.cfg` worden **gekopieerd** naar `saves\` en `config\`. De HL-map wordt alleen gelezen. Een bestand dat al in My Games staat, wordt nooit overschreven. Lukt alles, dan komt er `config\migration.txt` (datum, bron, aantallen) en gebeurt het niet meer; verwijder dat bestand om het nog eens te doen. Mislukt er iets, dan probeert de launcher het bij de volgende start opnieuw.
+- `valve\userconfig.cfg` komt in `config\userconfig.cfg` en wordt dus achter de gegenereerde `userconfig.cfg` geplakt (fase 2).
+- Niet met `--dry-run`. In de testmodus is de bron de opgegeven `--hl-dir` en het doel `Half-Life-test\`.
+- **Getest** (op een kopie van de installatie, niet op de echte): twee nep-bestanden toegevoegd (`valve\SAVE\` en `valve\userconfig.cfg`), plus een profiel in de oude indeling. Eerste start: 5 bestanden uit de oude indeling verplaatst, 57 bestanden gekopieerd, 1 overgeslagen (`config.cfg` bestond al door stap 1); de echo uit de nep-`userconfig.cfg` stond in de console. Tweede start met een nieuw nep-bestand: niet gekopieerd (markering). Een gemigreerde save (`load quick`) laadt; de opgenomen demo speelt af. De kopie van de installatie was na het weghalen van de nep-bestanden hash-gelijk aan de vanilla.
+
+### Steam Cloud (AppID 70)
+
+- **Hoe het werkt:** Half-Life gebruikt alleen **Steam Auto-Cloud**, geen `ISteamRemoteStorage`. Geen game-module vraagt die interface op (`hw.dll` en `GameUI.dll` vragen alleen `SteamUser`, `SteamFriends`, `SteamUtils`, `SteamApps`, `SteamHTTP`, `SteamInput`, `SteamNetworkingSockets/Utils` en `SteamGameServer`). Uit de cloud-log van de Steam-client: regel 1 `root="GameInstall" path="valve/SAVE" pattern="*.*"`, regel 2 `path="valve" pattern="*.cfg"` (recursief). De lijst met gesynchroniseerde bestanden staat in `userdata\<account>\70\remotecache.vdf`. Het synchroniseren doet de Steam-client zelf (een ander proces), niet de game.
+- **Gezien in de testruns:** draait er een proces met `SteamAppId=70` en sluit dat af, dan doet Steam "AutoCloud on exit" op de **echte** installatiemap van AppID 70 (niet op de map waar `hl.exe` vandaan kwam), met "No launch record found" (gestart buiten Steam: geen detectie van verwijderde bestanden). Hij vond alleen ongewijzigde bestanden, uploadde niets, downloadde niets ("already synced") en schreef zijn eigen `remotecache.vdf` opnieuw weg. Bij een start via de launcher doet Steam geen download vooraf.
+- **Wat dat betekent:** saves en config van de mod staan in My Games en gaan **niet** mee in de Steam Cloud. De mod schrijft nooit in `valve\SAVE` of `valve\*.cfg` van de installatie. Daardoor kan hij de cloud-saves van vanilla niet overschrijven en ook geen upload of conflict veroorzaken. Vanilla via Steam blijft precies zo synchroniseren als nu.
+- **Keuze:** geen eigen cloud-sync. `ISteamRemoteStorage` zou in dezelfde cloud-ruimte (en quota) van AppID 70 schrijven als vanilla; dat risico nemen we niet. Back-up van de mod-saves: de map Documenten (vaak via OneDrive) of zelf kopiëren.
+- **Risico's:**
+  - Speel je vanilla en de mod door elkaar, dan lopen de saves uiteen. De migratie gebeurt maar één keer; daarna kopieert de mod niets meer uit `valve\SAVE`. Verwijder `config\migration.txt` om nieuwe vanilla-saves nog eens over te nemen (bestaande worden niet overschreven).
+  - Steam schrijft `remotecache.vdf` opnieuw na elke run met AppID 70; dat doet Steam zelf en hij verandert niets aan de cloud-bestanden.
+  - Een eigen schrijfactie van Steam in de installatiemap (zoals een cloud-download als je vanilla start) is gedrag van Steam en valt buiten de mod.
+
+### Stateless (repack-situatie)
+
+- De launcher schrijft niets naast zichzelf: settings, logs, de gegenereerde `userconfig.cfg`, de update-cache en de migratiemarkering staan in My Games. De enige uitzondering is de updater (fase 4): die zet `.old`-bestanden in de mod-map bij een update en ruimt ze bij de volgende start op.
+- **Getest:** de gebouwde mod gekopieerd naar een andere map, gestart in de testmodus met de update-controle aan (GitHub antwoordde 404: nog geen release) en met een andere werkmap. Een hash-lijst van die map voor en na de run was gelijk; in de werkmap kwam niets bij. De audit van die run heeft geen enkele `HLDIR`.
+
+### Eindcontrole fase 3
+
+Na alle runs zijn de vanilla-kopie, de test-installatie en de echte Steam-installatie hash-gelijk aan de lijst van vóór de runs (4545 bestanden, 95 mappen elk; test-installatie = vanilla). `HKCU\Software\Valve\Half-Life` bestaat nog steeds niet.
+
 ## Status van de `TODO(steam-vanilla)`-lijst (fase 1)
 
 1. `twofly.json`: echte SHA-256's ingevuld (`hl.exe`, `hw.dll`, `FileSystem_Stdio.dll`, `valve/liblist.gam`) + `steam_buildid`. **Klaar.**
 2. `liblist.gam`: sleutels van `valve\liblist.gam` overgenomen; `-game hlmod` + `fallback_dir "valve"` werkt (menu, map, `hl.dll`/`client.dll` uit `valve`). **Klaar.**
-3. VFS-hook (optie D): gebouwd en getest, zie boven. **Klaar** (fase-3-punten open).
+3. VFS-hook (optie D): gebouwd en getest, zie boven; in fase 3 afgerond (indeling, `OpenFile`/`CreateFileMappingA`, schrijfbewaking, migratie). **Klaar.**
 4. Steam-bounce: wel, maar in `hl.exe` zelf; opgelost met `-steam`. **Klaar.**
 5. Injectie in een gesuspendeerd proces: werkt. **Klaar.**
 6. Versie in het menu: in fase 2 vervangen door het kleine label (zie boven); `-noborder` is in fase 2 getest. **Klaar.**
@@ -155,4 +222,4 @@ Alleen in `hw.dll` worden vier imports gehaakt: `GetProcAddress`, `SDL_CreateWin
 
 ## Nog niet gedaan
 
-Volledige fase 3 (migratie, Steam Cloud), Steam-lobbies, `client.dll`/`hl.dll` uit de SDK, repack, TwoFly-issue (pas bij de eerste speelbare release).
+Steam-lobbies, `client.dll`/`hl.dll` uit de SDK, repack, TwoFly-issue (pas bij de eerste speelbare release).
