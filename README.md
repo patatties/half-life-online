@@ -2,14 +2,15 @@
 
 Half-Life modernisering (mod-laag bovenop vanilla) voor TwoFly. Basis is de Steam-build (AppID 70, protocol 48), alleen Half-Life (`valve`).
 
-**Status: fase 5 (v0.5.0).** De launcher start de Steam-`hl.exe` met de eigen gamemap `hlmod`. De hook legt een bestandslaag over de HL-map: alles wat de game schrijft (saves, config, screenshots, demo's, spray-cache, logs, CEF-cache) gaat naar `Documenten\My Games\Half-Life\`; de Half-Life-map blijft ongewijzigd. Saves en config van een bestaande installatie worden bij de eerste start één keer overgenomen. Het versienummer staat klein rechtsonder in het hoofdmenu. Daarnaast:
+**Status: fase 6 (v0.6.0).** De launcher start de Steam-`hl.exe` met de eigen gamemap `hlmod`. De hook legt een bestandslaag over de HL-map: alles wat de game schrijft (saves, config, screenshots, demo's, spray-cache, logs, CEF-cache) gaat naar `Documenten\My Games\Half-Life\`; de Half-Life-map blijft ongewijzigd. Saves en config van een bestaande installatie worden bij de eerste start één keer overgenomen. Het versienummer staat klein rechtsonder in het hoofdmenu. Daarnaast:
 - vrije resoluties, ook ultrawide (Hor+-FOV);
 - windowed, borderless en fullscreen, onthouden in `launcher.json`;
 - hoge framerates (gemeten: spelsnelheid gelijk van 60 tot ~870 fps);
 - per-monitor-DPI;
 - extra HUD-schaling;
 - netjes afsluiten met het kruisje, ook met een geladen map;
-- multiplayer: LAN en internet via Steam-lobbies, met een lobby-browser in de stijl van de game (zie [Multiplayer](#multiplayer)).
+- multiplayer: LAN en internet via Steam-lobbies, met een lobby-browser in de stijl van de game (zie [Multiplayer](#multiplayer));
+- de stub voor een repack (`Half-Life.exe` + `Half-Life.bin`, zie [Repack-stub](#repack-stub)).
 
 Getest op de Steam-build 15961492 (protocol 48). Ontwerp en open punten: [docs/design.md](docs/design.md).
 
@@ -23,7 +24,9 @@ Getest op de Steam-build 15961492 (protocol 48). Ontwerp en open punten: [docs/d
 | `src/hook/` | `hlmod_hook.dll`: bestandslaag + register naar My Games, schrijfbewaking voor Steam-DLL's in het proces; engine-koppeling (versielabel, HUD-schaling, afsluiten, testscript); Steam-lobbies (`steam.c`), LAN-zoeken (`lan.c`), lobby-browser (`ui.c`); testmodus-bewaking (geen focus, geen muis/toetsenbord, geen geluid) |
 | `src/core/` | pure hulpcode (semver, checksums, SHA-256, JSON, VDF, GameMenu, pad-mapping, launcher-instellingen; lobby-metadata, versie-check, adressen, A2S in `hlmod_net.c`) + logging |
 | `game/hlmod/` | de gamemap (`liblist.gam`, `fallback_dir "valve"`) |
-| `tests/` | unit-tests, hook-smoketest, e2e-test van de updater (lokale nep-API) |
+| `src/repack/` | repack-stub `Half-Life.exe` (`stub.c`), bestandsformaten (`hlrpk.c`), bouwtool `hlrepack.exe` (`pack.c`) |
+| `src/res/` | versie-info, manifest, eigen icoon `hlmod.ico` (gemaakt met `tools/make_icon.ps1`, geen Valve-artwork) |
+| `tests/` | unit-tests, hook-smoketest, e2e-tests van de updater en de repack-stub (lokale nep-API) |
 | `twofly.json` | manifest voor TwoFly (met de vanilla-hashes van de Steam-build) |
 
 ## Bouwen
@@ -34,15 +37,16 @@ Windows, PowerShell, llvm-mingw (clang, target `i686-w64-mingw32`; hl.exe is 32-
 .\build.ps1            # dev-build, draait de tests
 .\build.ps1 -Release   # versielabel "mod v0.5.0 (hash)" i.p.v. "mod v0.5.0-dev+hash"
 .\tests\e2e_update.ps1 # updater tegen een lokale nep-GitHub (na build.ps1)
+.\tests\e2e_repack.ps1 # repack-stub: uitpakken, .bin-controle, update in place, alleen-lezen map (na build.ps1)
 ```
 
-Uitvoer in `..\work\build\` (`stage\` = de mod-structuur, `out\half-life-online-<versie>.zip` + `checksums.txt`). Het script maakt **geen** release, tag of upload. De versie staat in `VERSION` (semver); `twofly.json` moet dezelfde versie hebben.
+Uitvoer in `..\work\build\` (`stage\` = de mod-structuur, `out\half-life-online-<versie>.zip`, `out\half-life-repack-stub-<versie>.exe` + `checksums.txt` met beide; `hlrepack.exe`). Het script maakt **geen** release, tag of upload. De versie staat in `VERSION` (semver); `twofly.json` moet dezelfde versie hebben.
 
 ## Starten en testmodus
 
 ```
 hlmod.exe [--hl-dir <map met hl.exe>] [--windowed|--borderless|--fullscreen] [--width N --height N]
-          [--fps-max N] [--hud-scale N] [--vsync -1|0|1] [--no-update] [--dry-run] [-- <extra hl.exe-opties>]
+          [--fps-max N] [--hud-scale N] [--vsync -1|0|1] [--no-update] [--no-migrate] [--dry-run] [-- <extra hl.exe-opties>]
 hlmod.exe --test --windowed --mute --no-input-capture   # testmodus
 hlmod.exe --test --quit-after 25 --capture menu.bmp     # testrun: na 25 s sluiten, alleen het spelvenster vastleggen
 hlmod.exe --test --width 1280 --height 548 --script s.txt --quit-after 30   # 21:9 in een venster, met testscript
@@ -101,6 +105,18 @@ In het hoofdmenu staan twee extra items: **Steam lobbies** (de lobby-browser) en
 - Console: `hlmod_lobbies`, `hlmod_host [map] [max] [public|friends|private]`, `hlmod_join <id>`, `connect_lobby <id>`, `hlmod_leave`, `hlmod_invite`, `hlmod_mp_status`, `hlmod_lobby_list`.
 
 **Getest** (één Steam-account, één pc, testmodus): lobby maken/zoeken/joinen/verlaten met private en onzichtbare test-lobbies, de host-flow, LAN host + join met twee instanties, de weigering tussen mod en gewone Half-Life, de versiemelding. **Nog te testen met een tweede account en een tweede pc:** joinen via internet (Steam-relay/FakeIP), een publieke lobby in de lijst van een ander, uitnodigen en accepteren via de overlay, "Deelnemen aan spel" via de vriendenlijst, de LAN-tab van de eigen serverbrowser van de game. Details: [docs/design.md](docs/design.md#fase-5-multiplayer-agentsmd-52).
+
+## Repack-stub
+
+Een repack is Half-Life + de mod in twee bestanden, voor eigen gebruik: `Half-Life.exe` (stub + mod-deel) en `Half-Life.bin` (het vanilla-deel uit je eigen Steam-kopie). **De repack zelf wordt niet gepubliceerd**; deze repo bevat alleen de stub (eigen code) en de bouwtool. De stub komt als los asset `half-life-repack-stub-<versie>.exe` in elke release.
+
+- **Opbouw:** `Half-Life.exe` = stub + de release-zip van de mod (byte voor byte) + een trailer van 512 bytes met de versie en SHA-256 van het mod-deel en het id van de `.bin` die erbij hoort. `Half-Life.bin` = header + per bestand een blob (XPRESS-Huffman, Windows Compression API) + een index met pad, grootte en SHA-256 per bestand. Formaat: `src/repack/hlrpk.h`.
+- **Starten:** de stub controleert of `Half-Life.bin` bij de exe hoort (id = SHA-256 van de index, label en grootte; anders een melding), pakt het vanilla-deel één keer uit naar `My Games\Half-Life\cache\repack\vanilla\<id>\` (per bestand SHA-256-gecontroleerd; later alleen een groottecontrole + herstel van wat ontbreekt) en het mod-deel naar `cache\repack\mod\<sha>\`, en start `hlmod.exe --hl-dir <cache> --no-update --no-migrate <eigen opties>`. Naast de exe wordt niets geschreven. Steam moet draaien (AppID 70 in bezit), net als bij de mod.
+- **Updaten:** bij elke start (3 s) kijkt de stub naar de laatste release van `half-life-online`. Is die nieuwer dan het mod-deel: zip (en de nieuwe stub, als die erbij zit) downloaden, SHA-256 tegen `checksums.txt`, een nieuwe exe schrijven (draaiende exe wordt `Half-Life.exe.old`, opgeruimd bij de volgende start) en opnieuw starten. De `.bin` verandert nooit door een update. Kan de map niet beschreven worden (alleen-lezen), dan komt de nieuwe zip in `cache\repack\update\` en gebruikt de stub hem van daar (staat in `logs\repack.log`). Offline of geen release: gewoon starten.
+- **Opties:** alle opties van `hlmod.exe` (zie hierboven), bv. `Half-Life.exe --test --quit-after 25`. `--no-update` slaat de update-controle over.
+- **Bouwen** (lokaal): `hlrepack bin <steam-map> <lijst> Half-Life.bin <label>` en `hlrepack exe <stub> <mod.zip> <versie> Half-Life.bin Half-Life.exe`; `hlrepack verify|info <bestand>`.
+
+Details en metingen: [docs/design.md](docs/design.md#fase-6-repack-agentsmd-61-en-7).
 
 ## Licentie
 

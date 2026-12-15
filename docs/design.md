@@ -1,4 +1,4 @@
-# Ontwerp (fase 1 skelet, fase 2 beeld, fase 3 opslag, fase 5 multiplayer)
+# Ontwerp (fase 1 skelet, fase 2 beeld, fase 3 opslag, fase 5 multiplayer, fase 6 repack)
 
 Bron: het projectplan en de projectregels van de eigenaar (niet in deze repo). De Steam-build (AppID 70, buildid 15961492, protocol 48, engine-build 10210) is statisch onderzocht (fase 0) en in fase 1 en 2 echt getest in de testmodus, op een kopie van de Steam-installatie.
 
@@ -286,6 +286,75 @@ Alle runs vanuit een test-kopie van de installatie, windowed 1280x720, zonder ge
 
 **Niet getest (kan niet met één account op één pc):** joinen via internet/FakeIP (Steam Datagram Relay), een publieke lobby die een ander ziet, een echte uitnodiging via de overlay en het accepteren ervan (`GameLobbyJoinRequested`), "Deelnemen aan spel" via de vriendenlijst, de eigen serverbrowser van de game, de situatie zonder draaiende Steam. Twee instanties met hetzelfde account kunnen niet als twee verschillende spelers in een Steam-lobby; het LAN-deel kon wel met twee instanties. Wat de eigenaar met een tweede account of pc moet nagaan: zie de README.
 
+## Fase 6: repack (AGENTS.md 6.1 en 7)
+
+De repack zelf (met de bestanden van Half-Life) wordt lokaal gebouwd en nooit gepubliceerd. In deze repo staan alleen de stub, de bestandsformaten en de bouwtool (`src/repack/`), plus de tests.
+
+### Opbouw: stub + mod-deel + vanilla-deel
+
+| Bestand | Inhoud | Grootte (build 15961492, v0.6.0) |
+|---|---|---|
+| `Half-Life.exe` | stub (`stub.c`, GUI-subsysteem, eigen icoon + versie-info + PerMonitorV2-manifest) + mod-deel (de release-zip `half-life-online-<versie>.zip`, ongewijzigd) + trailer (512 bytes) | ~0,4 MB (stub ~170 KB, mod ~230 KB) |
+| `Half-Life.bin` | header (256 bytes) + per bestand een blob + index | ~311 MiB (554 MiB uitgepakt, 4372 bestanden) |
+
+- **Waarom twee bestanden, al blijft alles ruim onder 2 GiB?** Het mod-deel en het vanilla-deel moeten apart vervangbaar zijn. Met het vanilla-deel in de `.bin` hoeft een update alleen de kleine exe opnieuw te schrijven (ms in plaats van een kopie van 300 MB), en een kleine exe geeft minder gedoe met virusscanners. Wordt de `.bin` ooit groter dan 2 GiB, dan moet het formaat een `.bin.001` erbij krijgen; dat is nu niet nodig.
+- **Trailer** (`hlrpk_trailer`): plek, grootte, SHA-256 en semver van het mod-deel, de zipnaam, en van de `.bin` die erbij hoort: content-id, label (`steam-<buildid>`) en grootte. De stub leest hem van het einde van zijn eigen bestand.
+- **`.bin`** (`hlrpk_bin_header` + `hlrpk_entry`): per bestand pad (relatief, gecontroleerd op `..`, absolute paden, `:` enz.), methode, plek, groottes, tijdstempel en SHA-256. Het content-id is de SHA-256 van de index; omdat de index de hash van elk bestand bevat, dekt het id de hele inhoud.
+- **Compressie:** XPRESS-Huffman van de Windows Compression API (`cabinet.dll`, zit in Windows). Gemeten op deze build: 554 MiB naar 311 MiB, inpakken ~1,2 s (multi-threaded), uitpakken + SHA-256 ~2 s op één kern. LZMS gaf 267 MiB, maar inpakken duurde 40 s en de blobs kwamen niet heel terug uit `Decompress`; daarom niet gebruikt (de stub kan LZMS wel lezen).
+- **Hoort de `.bin` bij de exe?** Bij elke start: magic/formaat, content-id, label en bestandsgrootte tegen de trailer, en de SHA-256 van de index tegen het content-id. Klopt iets niet, dan een melding (in de testmodus alleen in het log) met wat de exe verwacht en wat er staat, exitcode 5. Bij het uitpakken wordt elk bestand nog eens tegen zijn eigen SHA-256 gecontroleerd (fout = exitcode 6).
+
+### Uitpakken of virtueel?
+
+**Keuze: één keer uitpakken naar `My Games\Half-Life\cache\repack\vanilla\<id16>\`** (map via `SHGetKnownFolderPath(FOLDERID_Documents)`), en daar met de bestaande bestandslaag spelen, net als bij een Steam-installatie.
+
+- Virtueel (alles uit de `.bin` serveren via de VFS-hook) zou betekenen: `hl.exe` en alle DLL's (`hw.dll`, `SDL2.dll`, `steam_api.dll`, `libcef.dll`, ...) moeten toch echte bestanden zijn voor `CreateProcess`/`LoadLibrary`, en voor de assets zou de hook bestandshandles moeten nabootsen (`ReadFile`, `SetFilePointer`, `CreateFileMapping`, `FindFirstFile` over een archief) in elke game-module. Dat is veel nieuwe, breekbare hook-code voor een eenmalige winst van ~3 s en 554 MiB.
+- **Gemeten** (NVMe, 8 threads, testmodus):
+
+  | Start | Werk van de stub | Tijd |
+  |---|---|---|
+  | eerste start (cache leeg) | 4372 bestanden uitpakken + SHA-256 | 2,8 s |
+  | volgende starts | marker + groottes van 4372 bestanden | 0,1 s |
+  | volgende starts, `--dry-run` tot en met de launcher | stub + `hlmod.exe` | ~1,0 s (de launcher zelf ~1,0 s) |
+  | update-controle | GitHub API (timeout 3 s) | één HTTP-verzoek |
+
+- **Schijfruimte:** `Half-Life.bin` 311 MiB + cache 554 MiB (+ <1 MB mod-deel). Oude versies (ander id of andere mod-hash) ruimt de stub op na een geslaagde nieuwe uitpakbeurt.
+- **Hergebruik en herstel:** na het uitpakken komt `<id16>.ok` naast de map. Bij een volgende start worden alleen de groottes vergeleken; ontbreekt een bestand of is de grootte anders, dan pakt de stub alleen die bestanden opnieuw uit. De game zelf schrijft nooit in die map (de bestandslaag stuurt alle schrijfacties naar `config\`, `saves\`, `logs\`, `cache\`).
+- Bij een volledige uitpakbeurt toont de stub een klein venster ("Preparing Half-Life (first start)... nn%"), niet in de testmodus.
+
+### Starten
+
+De stub start `<cache>\repack\mod\<sha16>\launcher\hlmod.exe --hl-dir <vanilla-cache> --no-update --no-migrate <eigen opties>` (zonder consolevenster) en geeft de exitcode door. De launcher doet de rest zoals bij de mod: `hl.exe -steam -game hlmod ...` uit de cache, met `SteamAppId=70`, hook injecteren. Steam moet draaien en AppID 70 moet in de bibliotheek staan (keuze van de eigenaar). `--no-migrate` (nieuw in de launcher): de HL-map van de repack is de eigen cache, daar valt niets over te nemen, en zo blijft de eenmalige migratie beschikbaar voor de mod via Steam. Profiel en opslag zijn dezelfde als bij de mod (`My Games\Half-Life\`).
+
+### Updaten in place
+
+1. Laatste release van `patatties/half-life-online` (3 s), semver tegen het mod-deel in de trailer (of een eerder bewaard nieuwer mod-deel, zie 4).
+2. Nieuwer: `checksums.txt`, de zip en (als die erbij zit) `half-life-repack-stub-<versie>.exe` downloaden en tegen `checksums.txt` controleren. Een stub die niet klopt wordt overgeslagen (de huidige stub blijft); een zip die niet klopt = niets installeren.
+3. `Half-Life.exe.new` = (nieuwe of huidige) stub + nieuwe zip + trailer (zelfde `.bin`-gegevens). Draaiende exe hernoemen naar `.old`, `.new` op zijn plek, opnieuw starten met `--repack-updated`. `.old` wordt bij de volgende start opgeruimd.
+4. Kan dat niet (map alleen-lezen): de zip gaat naar `cache\repack\update\` met `pending.txt` (versie, sha256, naam) en wordt van daar gebruikt; de exe blijft zoals hij was. Dit staat in `logs\repack.log`.
+5. Offline, 404 of een fout: starten met wat er is.
+
+Downloads alleen van `https://github.com/patatties/half-life-online/releases/download/`; voor tests `HLMOD_UPDATE_API=http://127.0.0.1:<poort>`. De `.bin` verandert nooit door een update; een nieuwe Steam-build betekent een nieuwe repack (lokaal bouwen).
+
+### Icoon en versie-info
+
+- `src/res/hlmod.ico`: eigen ontwerp (donker afgerond vierkant, oranje ring, "HL"), 16/24/32/48/64 px als 32-bit DIB met alfa en 256 px als PNG; gemaakt met `tools/make_icon.ps1`. Geen Valve-logo of lambda. Ook `hlmod.exe` heeft het nu.
+- Versie-info van `Half-Life.exe`: FileDescription "Half-Life", FileVersion/ProductVersion = de modversie (bv. `0.6.0+<hash>`), OriginalFilename `Half-Life.exe`. Het icoon uit de vanilla `hl.exe` is niet gebruikt: een stub-update vervangt het hele stub-deel, dus dan zou het icoon wisselen.
+
+### Wat er niet in de `.bin` zit
+
+Uit de Steam-kopie (4545 bestanden) blijven 173 bestanden (105 MiB) weg; de lijst staat in de repack-buildscripts:
+- `valve_hd\` (het HD-pack, 8,6 MiB): de repack speelt de klassieke look; de engine werkt zonder;
+- `valve\SAVE\` (saves van de speler), `valve\config.cfg`, `valve\userconfig.cfg`: persoonlijke state die de game schrijft en Steam Cloud synchroniseert;
+- `valve\steam_autocloud.vdf` en `valve\SAVE\steam_autocloud.vdf`: Steam-Cloud-administratie met het account-id;
+- voor de zekerheid (niet aanwezig in deze build): `*.hpk`, `qconsole.log`, `debug.log`, `ClientRegistry.blob`, `htmlcache\`, `platform\config\`, `*_downloads\`.
+
+Bewust wel meegenomen: `valve\maps\graphs\*.nod` (node-graphs; de game maakt ze anders zelf opnieuw), de Linux-bestanden (`*.so`) en de dedicated-server-bestanden (`hlds.exe`, `swds.dll`, ...): de `.bin` is een getrouwe kopie van de installatie minus state.
+
+### Testen (testmodus: venster 1280x720, geen geluid, achtergrond, geen focus/muis/toetsenbord)
+
+- `tests/test_repack.c` (unit): paden, header, index (ook afgekapt, buiten de data, onbekende methode, traversal), trailer, `.bin`-bij-exe.
+- `tests/e2e_repack.ps1` (zonder game, nep-vanilla, lokale nep-API): eerste start offline, hergebruik + herstel van één bestand, andere/ontbrekende/afgekapte/beschadigde `.bin`, foute hash, alleen-lezen map (ACL), update in place met nieuwe stub en `.old`-opruiming.
+- Met de echte repack, gekopieerd naar een andere map en gestart vanaf daar: menu met versielabel, map `c1a0` laden, niets naast de exe geschreven (hashlijst voor/na), uitgepakte cache gelijk aan de vanilla-kopie, offline start, update via de nep-API met de echte game, verkeerde `.bin`; `HKCU\Software\Valve\Half-Life` ontstaat niet; vanilla-kopie, Steam-installatie en test-installatie hash-gelijk voor/na.
 ## Status van de `TODO(steam-vanilla)`-lijst (fase 1)
 
 1. `twofly.json`: echte SHA-256's ingevuld (`hl.exe`, `hw.dll`, `FileSystem_Stdio.dll`, `valve/liblist.gam`) + `steam_buildid`. **Klaar.**
@@ -295,8 +364,8 @@ Alle runs vanuit een test-kopie van de installatie, windowed 1280x720, zonder ge
 5. Injectie in een gesuspendeerd proces: werkt. **Klaar.**
 6. Versie in het menu: in fase 2 vervangen door het kleine label (zie boven); `-noborder` is in fase 2 getest. **Klaar.**
 7. Testmodus: geen focus, geen capture, auto-sluiten, alleen-venster-screenshot. **Klaar**; het crashpunt bij sluiten is in fase 2 opgelost (zie "Afsluitcrash").
-8. Icoon: **open** (repack).
+8. Icoon: eigen icoon in `src/res/hlmod.ico` (fase 6). **Klaar.**
 
 ## Nog niet gedaan
 
-`client.dll`/`hl.dll` uit de SDK, repack, TwoFly-issue (pas bij de eerste speelbare release), een dedicated server via de launcher (`hlds.exe` zit in de installatie, maar de launcher start hem nog niet), internet-multiplayer met twee accounts testen (zie "Fase 5").
+`client.dll`/`hl.dll` uit de SDK, TwoFly-issue (pas bij de eerste speelbare release), een dedicated server via de launcher (`hlds.exe` zit in de installatie, maar de launcher start hem nog niet), internet-multiplayer met twee accounts testen (zie "Fase 5").
