@@ -2,7 +2,7 @@
   "id": "half-life",
   "title": "Half-Life",
   "type": "mod",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "requires_vanilla": {
     "files": ["hl.exe", "hw.dll", "FileSystem_Stdio.dll", "valve/liblist.gam"],
     "sha256": {
@@ -10,22 +10,56 @@
       "hw.dll": "9ba9a2db5e07598fd59afa35507a98c86162e4e15b3835177b78c11842cd2295",
       "FileSystem_Stdio.dll": "07a432b6214c6ea5ea4a988d5c8384d3ab35a531b49fe71c354f3fed5ce9f316",
       "valve/liblist.gam": "0d4034ebaabcc54ad9f00bb89e9677d5f34c3d3beda9185a69d5ac719e0e2ffb"
-    },
-    "steam_buildid": 15961492,
-    "steam_app_id": 70
+    }
   },
   "entry": "launcher/hlmod.exe",
   "update": { "provider": "github-releases", "repo": "patatties/half-life-online" },
   "save_dir": "%DOCUMENTS%\\My Games\\Half-Life",
-  "multiplayer": {
-    "lan": true,
-    "steam": true,
-    "steam_app_id": 70,
-    "lobby_filter": { "game": "half-life", "proto": "48.1" },
-    "gamedir": "hlmod",
-    "nat_traversal": "steam-fakeip",
-    "vac": false,
-    "joins_vanilla_servers": false,
-    "dedicated_server": false
+  "multiplayer": { "lan": true, "steam": true, "steam_app_id": 70 },
+
+  "extensions": {
+    "schema": 1,
+    "note": "Everything in this block goes beyond the base manifest (AGENTS.md section 1) and is proposed to TwoFly. Ignoring it is safe except for extensions.requires.steam_running.",
+    "launch": {
+      "args": [],
+      "args_test": ["--test", "--windowed", "--mute", "--no-input-capture", "--quit-after", "25"],
+      "vanilla_arg": "--hl-dir",
+      "cwd": "entry_dir",
+      "wait_for_exit": true,
+      "exit_codes": { "0": "ok", "2": "Half-Life not found", "3": "hook injection failed", "4": "start failed", "64": "bad arguments" }
+    },
+    "requires": { "steam_running": true, "steam_app_id": 70, "steam_owns_app": true },
+    "vanilla": {
+      "steam_buildid": 15961492,
+      "path_hint": "steamapps/common/Half-Life",
+      "hash_mismatch": "warn"
+    },
+    "multiplayer": {
+      "lobby_filter": { "game": "half-life", "proto": "48.1" },
+      "gamedir": "hlmod",
+      "nat_traversal": "steam-fakeip",
+      "vac": false,
+      "joins_vanilla_servers": false,
+      "dedicated_server": false
+    },
+    "state": {
+      "dirs": { "config": "config", "saves": "saves", "logs": "logs", "cache": "cache" },
+      "test_dir": "%DOCUMENTS%\\My Games\\Half-Life-test",
+      "writes_next_to_exe": false,
+      "touches_vanilla": false,
+      "touches_registry": false
+    },
+    "update": {
+      "self_updating": true,
+      "defer_args": ["--no-update"],
+      "defer_env": "HLMOD_NO_UPDATE=1",
+      "checksums_file": "checksums.txt",
+      "release_assets": [
+        "half-life-online-{version}.zip",
+        "half-life-repack-stub-{version}.exe",
+        "checksums.txt",
+        "twofly.json"
+      ]
+    }
   }
 }

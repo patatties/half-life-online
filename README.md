@@ -2,7 +2,7 @@
 
 Half-Life modernisering (mod-laag bovenop vanilla) voor TwoFly. Basis is de Steam-build (AppID 70, protocol 48), alleen Half-Life (`valve`).
 
-**Status: fase 6 (v0.6.0).** De launcher start de Steam-`hl.exe` met de eigen gamemap `hlmod`. De hook legt een bestandslaag over de HL-map: alles wat de game schrijft (saves, config, screenshots, demo's, spray-cache, logs, CEF-cache) gaat naar `Documenten\My Games\Half-Life\`; de Half-Life-map blijft ongewijzigd. Saves en config van een bestaande installatie worden bij de eerste start één keer overgenomen. Het versienummer staat klein rechtsonder in het hoofdmenu. Daarnaast:
+**Status: fase 7 (v0.7.0).** De launcher start de Steam-`hl.exe` met de eigen gamemap `hlmod`. De hook legt een bestandslaag over de HL-map: alles wat de game schrijft (saves, config, screenshots, demo's, spray-cache, logs, CEF-cache) gaat naar `Documenten\My Games\Half-Life\`; de Half-Life-map blijft ongewijzigd. Saves en config van een bestaande installatie worden bij de eerste start één keer overgenomen. Het versienummer staat klein rechtsonder in het hoofdmenu. Daarnaast:
 - vrije resoluties, ook ultrawide (Hor+-FOV);
 - windowed, borderless en fullscreen, onthouden in `launcher.json`;
 - hoge framerates (gemeten: spelsnelheid gelijk van 60 tot ~870 fps);
@@ -26,8 +26,8 @@ Getest op de Steam-build 15961492 (protocol 48). Ontwerp en open punten: [docs/d
 | `game/hlmod/` | de gamemap (`liblist.gam`, `fallback_dir "valve"`) |
 | `src/repack/` | repack-stub `Half-Life.exe` (`stub.c`), bestandsformaten (`hlrpk.c`), bouwtool `hlrepack.exe` (`pack.c`) |
 | `src/res/` | versie-info, manifest, eigen icoon `hlmod.ico` (gemaakt met `tools/make_icon.ps1`, geen Valve-artwork) |
-| `tests/` | unit-tests, hook-smoketest, e2e-tests van de updater en de repack-stub (lokale nep-API) |
-| `twofly.json` | manifest voor TwoFly (met de vanilla-hashes van de Steam-build) |
+| `tests/` | unit-tests, hook-smoketest, `check_twofly.ps1` (valideert `twofly.json`), e2e-tests van de updater en de repack-stub (lokale nep-API) |
+| `twofly.json` | manifest voor TwoFly: basisvelden uit de afspraken + `extensions` (hoe starten, Steam vereist, state, updates, release-assets); zie [TwoFly-integratie](docs/design.md#fase-7-twofly-integratie-agentsmd-1-en-4b) |
 
 ## Bouwen
 
@@ -35,12 +35,12 @@ Windows, PowerShell, llvm-mingw (clang, target `i686-w64-mingw32`; hl.exe is 32-
 
 ```powershell
 .\build.ps1            # dev-build, draait de tests
-.\build.ps1 -Release   # versielabel "mod v0.5.0 (hash)" i.p.v. "mod v0.5.0-dev+hash"
+.\build.ps1 -Release   # versielabel "mod v0.7.0 (hash)" i.p.v. "mod v0.7.0-dev+hash"
 .\tests\e2e_update.ps1 # updater tegen een lokale nep-GitHub (na build.ps1)
 .\tests\e2e_repack.ps1 # repack-stub: uitpakken, .bin-controle, update in place, alleen-lezen map (na build.ps1)
 ```
 
-Uitvoer in `..\work\build\` (`stage\` = de mod-structuur, `out\half-life-online-<versie>.zip`, `out\half-life-repack-stub-<versie>.exe` + `checksums.txt` met beide; `hlrepack.exe`). Het script maakt **geen** release, tag of upload. De versie staat in `VERSION` (semver); `twofly.json` moet dezelfde versie hebben.
+Uitvoer in `..\work\build\` (`stage\` = de mod-structuur, `out\half-life-online-<versie>.zip`, `out\half-life-repack-stub-<versie>.exe` + `checksums.txt` met beide; `hlrepack.exe`). Het script maakt **geen** release, tag of upload. De versie staat in `VERSION` (semver); `build.ps1` valideert `twofly.json` met `tests\check_twofly.ps1` (velden, versie = `VERSION`, `lobby_filter.proto` = `HLMOD_NET_PROTO`). Naast het zip en de stub komt ook `twofly.json` als los asset in `out\` (met SHA-256 in `checksums.txt`).
 
 ## Starten en testmodus
 

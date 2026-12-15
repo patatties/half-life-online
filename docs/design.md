@@ -1,4 +1,4 @@
-# Ontwerp (fase 1 skelet, fase 2 beeld, fase 3 opslag, fase 5 multiplayer, fase 6 repack)
+# Ontwerp (fase 1 skelet, fase 2 beeld, fase 3 opslag, fase 5 multiplayer, fase 6 repack, fase 7 TwoFly, fase 8 testmodus)
 
 Bron: het projectplan en de projectregels van de eigenaar (niet in deze repo). De Steam-build (AppID 70, buildid 15961492, protocol 48, engine-build 10210) is statisch onderzocht (fase 0) en in fase 1 en 2 echt getest in de testmodus, op een kopie van de Steam-installatie.
 
@@ -355,6 +355,40 @@ Bewust wel meegenomen: `valve\maps\graphs\*.nod` (node-graphs; de game maakt ze 
 - `tests/test_repack.c` (unit): paden, header, index (ook afgekapt, buiten de data, onbekende methode, traversal), trailer, `.bin`-bij-exe.
 - `tests/e2e_repack.ps1` (zonder game, nep-vanilla, lokale nep-API): eerste start offline, hergebruik + herstel van één bestand, andere/ontbrekende/afgekapte/beschadigde `.bin`, foute hash, alleen-lezen map (ACL), update in place met nieuwe stub en `.old`-opruiming.
 - Met de echte repack, gekopieerd naar een andere map en gestart vanaf daar: menu met versielabel, map `c1a0` laden, niets naast de exe geschreven (hashlijst voor/na), uitgepakte cache gelijk aan de vanilla-kopie, offline start, update via de nep-API met de echte game, verkeerde `.bin`; `HKCU\Software\Valve\Half-Life` ontstaat niet; vanilla-kopie, Steam-installatie en test-installatie hash-gelijk voor/na.
+## Fase 7: TwoFly-integratie (AGENTS.md 1 en 4b)
+
+`twofly.json` staat in de root van `mod\` (en dus in elk release-zip en als los release-asset) en van `repack\`. `tests/check_twofly.ps1` valideert ze (verplichte velden en types, `version` = `VERSION`, `lobby_filter.proto` = `48.` + `HLMOD_NET_PROTO`, SHA-256's, geen lokale paden, repack consistent met de mod). `build.ps1` draait de controle op elke build; de bouw van de repack draait hem na het schrijven van zijn `twofly.json`.
+
+**Basisvelden** (AGENTS.md sectie 1): `id` = `half-life`, `title`, `type` (`mod` of `repack`), `version`, `requires_vanilla` (alleen de mod; `files` + `sha256` van `hl.exe`, `hw.dll`, `FileSystem_Stdio.dll`, `valve/liblist.gam` uit Steam-build 15961492), `entry` (`launcher/hlmod.exe`, bij de repack `Half-Life.exe`), `update` (github-releases, `patatties/half-life-online`), `save_dir` (`%DOCUMENTS%\My Games\Half-Life`), `multiplayer` (`lan`, `steam`, `steam_app_id` = 70: de mod gebruikt de eigen AppID van Half-Life, niet 480).
+
+**Extra velden** staan allemaal onder `extensions` (schema 1). Dat zijn voorstellen aan TwoFly; wie ze niet kent, kan ze negeren, met één uitzondering: `extensions.requires.steam_running`.
+
+| Sleutel | Betekenis |
+|---|---|
+| `launch.args` | vaste argumenten die TwoFly altijd meegeeft (nu geen) |
+| `launch.args_test` | testmodus: `--test --windowed --mute --no-input-capture --quit-after 25` (windowed, stil, geen focus/muis/toetsenbord, sluit zichzelf) |
+| `launch.vanilla_arg` | alleen mod: `--hl-dir <map met hl.exe>` om de vanilla-map te forceren; zonder dit zoekt de launcher Half-Life via Steam |
+| `launch.cwd`, `wait_for_exit` | starten met de map van de entry als werkmap; de launcher blijft draaien zolang de game draait en geeft de exitcode van `hl.exe` terug |
+| `launch.exit_codes` | 0 ok, 2 Half-Life niet gevonden, 3 injectie mislukt, 4 start mislukt, 64 foute argumenten (repack: 5 `.bin` hoort er niet bij, 6 uitpakken mislukt, 7 eigen exe niet te lezen of te schrijven) |
+| `requires` | `steam_running`: Steam moet draaien; `steam_app_id` 70 en `steam_owns_app`: Half-Life moet in de bibliotheek van het ingelogde account staan. Anders start `hl.exe` niet |
+| `vanilla` | `steam_buildid` waarop getest is; `path_hint` voor de Steam-bibliotheek; `hash_mismatch: warn`: een andere Steam-build waarschuwt, blokkeert niet |
+| `multiplayer` | `lobby_filter` (`game=half-life`, `proto=48.<modproto>`), `gamedir` `hlmod`, `nat_traversal` `steam-fakeip`, `vac` false, `joins_vanilla_servers` false (mod en gewone Half-Life weigeren elkaar), `dedicated_server` false |
+| `state` | `dirs` onder `save_dir`: `config`, `saves`, `logs`, `cache`; `test_dir` voor de testmodus (`My Games\Half-Life-test`); `writes_next_to_exe`, `touches_vanilla`, `touches_registry` allemaal false |
+| `update` | `self_updating`: de mod werkt zichzelf bij bij het starten; uitstellen met `--no-update` of `HLMOD_NO_UPDATE=1`; `release_assets`; bij de repack `repack_parts` (`mod`, `stub`) |
+| `repack` | alleen repack: `files` (`Half-Life.exe` + `Half-Life.bin`), `cache_dir`, `bin_label`, `bin_content_id` (de `.bin` waar deze exe bij hoort) |
+
+### Wat TwoFly moet weten
+
+- **Starten, vanilla + mod:** `launcher/hlmod.exe` uit de mod-map starten (optioneel `--hl-dir <map>`). De launcher zoekt Half-Life zelf, werkt zichzelf bij, neemt eenmalig saves/config over, start `hl.exe -game hlmod` en injecteert de hook. Er is geen vanilla-bestand gewijzigd.
+- **Starten, repack:** `Half-Life.exe` starten (de `.bin` moet ernaast staan). De eerste start pakt het vanilla-deel uit naar `My Games\Half-Life\cache\repack\` (enkele seconden). Alle opties van `hlmod.exe` werken ook hier.
+- **Steam moet draaien** en Half-Life (AppID 70) moet in de bibliotheek staan, in beide modi. Zonder Steam start de game niet; TwoFly kan dat vooraf afvangen (`extensions.requires`). LAN werkt wel zonder Steam-netwerk, maar de game zelf wil Steam.
+- **State:** alles in `Documenten\My Games\Half-Life\` (`config\`, `saves\`, `logs\`, `cache\`); testruns in `Half-Life-test\`. Niets naast de exe, niets in de Half-Life-map, niets in het register.
+- **Updates:** mod en repack doen dat zelf bij het starten (GitHub Releases, SHA-256 uit `checksums.txt`). TwoFly hoeft alleen de versie uit de release te lezen, of uit `twofly.json` na een start. De repack-`.bin` verandert nooit door een update.
+- **Assets van een release** van `patatties/half-life-online`: `half-life-online-<versie>.zip` (mod: `launcher\`, `hlmod\`, `twofly.json`), `half-life-repack-stub-<versie>.exe` (nieuwe stub voor repacks), `checksums.txt` (SHA-256 van alle drie) en `twofly.json`. Nooit een repack-`.exe`/`.bin` of vanilla-bestanden.
+- **Multiplayer:** LAN (UDP 27015-27020) en Steam-lobbies met AppID 70, gefilterd op `game=half-life` en `proto`. Wie een andere modversie heeft met een ander protocol, krijgt een melding bij Join.
+- **Titel, icoon, versie:** `title` uit `twofly.json`; `Half-Life.exe` en `hlmod.exe` hebben een eigen icoon (geen Valve-artwork) en versie-info (FileVersion = modversie).
+- **Nog geen GitHub-release:** `patatties/half-life-online` heeft nog geen release; de updaters melden dan "up to date" en starten gewoon.
+
 ## Status van de `TODO(steam-vanilla)`-lijst (fase 1)
 
 1. `twofly.json`: echte SHA-256's ingevuld (`hl.exe`, `hw.dll`, `FileSystem_Stdio.dll`, `valve/liblist.gam`) + `steam_buildid`. **Klaar.**
@@ -368,4 +402,4 @@ Bewust wel meegenomen: `valve\maps\graphs\*.nod` (node-graphs; de game maakt ze 
 
 ## Nog niet gedaan
 
-`client.dll`/`hl.dll` uit de SDK, TwoFly-issue (pas bij de eerste speelbare release), een dedicated server via de launcher (`hlds.exe` zit in de installatie, maar de launcher start hem nog niet), internet-multiplayer met twee accounts testen (zie "Fase 5").
+`client.dll`/`hl.dll` uit de SDK, een dedicated server via de launcher (`hlds.exe` zit in de installatie, maar de launcher start hem nog niet), internet-multiplayer met twee accounts testen (zie "Fase 5").
