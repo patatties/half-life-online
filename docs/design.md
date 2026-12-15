@@ -1,10 +1,10 @@
-# Ontwerp (fase 1 skelet, fase 2 beeld, fase 3 opslag)
+# Ontwerp (fase 1 skelet, fase 2 beeld, fase 3 opslag, fase 5 multiplayer)
 
 Bron: het projectplan en de projectregels van de eigenaar (niet in deze repo). De Steam-build (AppID 70, buildid 15961492, protocol 48, engine-build 10210) is statisch onderzocht (fase 0) en in fase 1 en 2 echt getest in de testmodus, op een kopie van de Steam-installatie.
 
 ## Toolchain
 
-llvm-mingw (clang 23, `i686-w64-mingw32`, statisch gelinkt, UCRT). Gekozen boven zig cc omdat `windres` (versie-info + PerMonitorV2-manifest) en de Windows-headers (WinHTTP, BCrypt) meekomen. MSVC en cmake zijn er niet. Launcher en hook-DLL zijn x86, want `hl.exe` is 32-bit. De Steamworks SDK wordt in fase 1 niet gebruikt (komt bij fase 5).
+llvm-mingw (clang 23, `i686-w64-mingw32`, statisch gelinkt, UCRT). Gekozen boven zig cc omdat `windres` (versie-info + PerMonitorV2-manifest) en de Windows-headers (WinHTTP, BCrypt) meekomen. MSVC en cmake zijn er niet. Launcher en hook-DLL zijn x86, want `hl.exe` is 32-bit. Er zit geen Steamworks SDK in de build: fase 5 gebruikt de flat API van de `steam_api.dll` die Half-Life zelf meelevert (`GetProcAddress`, zie "Fase 5").
 
 ## Waar komt de gamemap `hlmod` te staan?
 
@@ -21,7 +21,7 @@ llvm-mingw (clang 23, `i686-w64-mingw32`, statisch gelinkt, UCRT). Gekozen boven
 
 | Pad onder `<HL>\` | Wordt |
 |---|---|
-| `hlmod\resource\GameMenu.res` | `HLMOD_MENU_FILE` als die gezet is (sinds fase 2 niet meer: het versielabel is een overlay) |
+| `hlmod\resource\GameMenu.res` | `HLMOD_MENU_FILE` als die gezet is (sinds fase 5: `cache\generated\GameMenu.res` met de lobby-items) |
 | `hlmod\userconfig.cfg` (lezen) | `My Games\...\cache\generated\userconfig.cfg` (`HLMOD_USERCFG`, zie fase 2) |
 | `hlmod\SAVE\...` | `My Games\...\saves\...` |
 | `hlmod\*.cfg` (o.a. `config.cfg`, `writecfg`), `voice_ban.dt`, `tempdecal.wad` (gekozen spray) | `config\<naam>` |
@@ -48,7 +48,7 @@ Fase 1 voegde een item toe aan een gegenereerde `GameMenu.res`; dat was even gro
 - zichtbaar in het hoofdmenu (geen map geladen) en als het menu/de console over het spel staat (client.dll heeft `IN_DeactivateMouse` geroepen); tijdens het spelen niet. `HLMOD_LABEL=always|off` overschrijft dat;
 - getest met een screenshot van alleen het spelvenster: label rechtsonder, het menu zelf is ongewijzigd (geen extra item).
 
-`hl_gamemenu_add_version` (core) en de `GameMenu.res`-regel in de bestandslaag blijven bestaan voor latere menu-items (fase 5: lobby-browser), maar de launcher gebruikt ze nu niet.
+Sinds fase 5 gebruikt de launcher de `GameMenu.res`-regel van de bestandslaag weer, voor twee menu-items (zie "Fase 5"); `hl_gamemenu_add_version` wordt niet meer gebruikt.
 
 ## Updater (AGENTS.md sectie 6)
 
@@ -209,6 +209,83 @@ Bij elke start, vóór de game start:
 
 Na alle runs zijn de vanilla-kopie, de test-installatie en de echte Steam-installatie hash-gelijk aan de lijst van vóór de runs (4545 bestanden, 95 mappen elk; test-installatie = vanilla). `HKCU\Software\Valve\Half-Life` bestaat nog steeds niet.
 
+## Fase 5: multiplayer (AGENTS.md 5.2)
+
+### Wat de Steam-build van 2024 zelf al kan
+
+Statisch onderzocht in `hw.dll` (strings, disassembly) en daarna in testruns bevestigd waar dat kon:
+
+- **Steam-netwerk zit al in de engine.** Een listen server met `sv_lan 0` vraagt bij Steam een **FakeIP** aan (`sv_use_steam_networking`, standaard `1`; log `FakeIP enabled! Requesting a fake IP.`, `BeginAsyncRequestFakeIP` op de game-server-interface). Adressen in die reeks gaan via Steam Datagram Relay (`SendMessageToFakeIP`, nep-UDP-poorten), dus zonder port forwarding of eigen NAT-traversal. Met `sv_lan 1` gebeurt dat niet.
+- **Rich presence:** de engine zet zelf `connect` = `+connect <adres>` (het FakeIP bij een internetserver) en verwerkt `GameRichPresenceJoinRequested` ("Deelnemen aan spel" in de Steam-vriendenlijst) met `+connect`.
+- **Lobbies** (`ISteamMatchmaking`) gebruikt de engine niet. De meegeleverde `steam_api.dll` (SDK 1.5x) heeft wel de hele flat API: `SteamMatchMaking009`, `SteamFriends017` met `ActivateGameOverlayInviteDialog`, `SteamNetworkingSockets012`.
+- `+connect_lobby <id>` (de startoptie die Steam bij een lobby-uitnodiging meegeeft) kent de engine niet; de mod registreert dat commando zelf.
+
+**Keuze:** geen eigen tunnel. Het plan noemde een UDP-tunnel over Steam Networking naar `127.0.0.1`; dat is niet nodig, want de engine doet NAT-traversal zelf. Een lobby is alleen de ontmoetingsplek: zij bevat het adres en de versie, en joinen is `connect <adres>`. Zo blijven ook ban- en rate-logica op echte (Fake)IP's werken in plaats van alles vanaf `127.0.0.1`.
+
+### Gamedir `hlmod` tegenover `valve`: wie kan bij wie?
+
+Een client met `-game hlmod` meldt zich met een andere gamedir dan een gewone Half-Life-server (`valve`). Getest met twee instanties op één pc (`--gamedir valve` is een testoptie van de launcher):
+
+| Client | Server | Uitkomst (console van de client) |
+|---|---|---|
+| mod (`hlmod`) | mod (`hlmod`) | verbonden, `STEAM_ID_LAN`, beide spelers in `status` |
+| mod (`hlmod`) | gewone HL (`valve`) | `Server is running game valve.  Restart in that game to connect.` |
+| gewone HL (`valve`) | mod (`hlmod`) | `Server is running game hlmod.  Restart in that game to connect.` |
+
+**Keuze: zo laten.** De mod speelt alleen met de mod. Redenen:
+- de hook is in het spel geïnjecteerd en zet IAT-hooks; daarmee hoort de mod niet op **VAC-beveiligde** servers. De launcher start daarom altijd met `-insecure` (servers van de mod: `VAC secure mode disabled`, `insecure` in `status`) en `hlmod\liblist.gam` heeft `secure "0"`. De gamedir zorgt dat een mod-client nooit per ongeluk op een gewone (VAC-)server komt;
+- spelers op de mod hebben dezelfde bestandslaag, het versielabel en straks dezelfde eigen `client.dll`/`hl.dll` (latere fase); het protocolnummer van de mod (`48.<n>`) kan dan meeschuiven;
+- de engine geeft zelf al een duidelijke melding. De lobby-browser laat gewone servers op het LAN grijs zien en legt bij "Join" uit waarom het niet kan.
+
+Wie op gewone servers wil spelen, start Half-Life gewoon via Steam. Het andersom maken (de server de gamedir `valve` laten melden) zou in de engine moeten patchen en de VAC-scheiding weghalen; dat doen we niet.
+
+### Lobbies (`src/hook/steam.c`)
+
+- **Binding:** `GetProcAddress` op de `steam_api.dll` die al in het proces zit (`SteamAPI_SteamMatchmaking_v009`, `..._SteamFriends_v017`, `..._SteamUser_v021`, `..._SteamUtils_v010` en de `SteamAPI_ISteam*`-functies). Draait Steam niet, of ontbreekt een functie, dan staan lobbies uit en werkt LAN gewoon.
+- **Callbacks:** de engine heeft de standaard-dispatch al gekozen (`SteamAPI_RunCallbacks` elke frame), dus geen `ManualDispatch`. De hook maakt objecten met dezelfde layout als `CCallbackBase` (vtable, `m_nCallbackFlags` op +4, `m_iCallback` op +8; MSVC zet de twee `Run`-overloads in omgekeerde volgorde, dus slot 0 = `Run(void*, bool, SteamAPICall_t)`, `__thiscall`) en registreert die met `SteamAPI_RegisterCallResult` / `SteamAPI_RegisterCallback`. Groottes (pack 8): `LobbyCreated_t` 16, `LobbyMatchList_t` 4, `LobbyEnter_t` 24, `GameLobbyJoinRequested_t` 16. Alles loopt op de hoofdthread van de game.
+- **Metadata** (`SetLobbyData`): `game=half-life`, `proto=48.<HLMOD_NET_PROTO>` (nu `48.1`), `ver=<modversie>`, `name`, `map`, `players`, `max`, `addr`. `addr` komt uit de eigen rich presence `connect` (het FakeIP dat de engine publiceert); is die er niet (LAN-server), dan het LAN-adres van de pc + `hostport`. De host werkt `map`/`players`/`addr` elke 3 s bij, alleen als ze veranderd zijn.
+- **Zoeken:** `RequestLobbyList` met filter `game=half-life` (wereldwijd, max. 64). Lobbies van andere games komen nooit in de lijst; lobbies met een ander `proto` wel, grijs, met de reden. Alle waarden van anderen gaan door `hl_sanitize_text`; alleen een strikt `a.b.c.d:poort` (`hl_addr_parse`) komt ooit in een consolecommando.
+- **Versie-check** (`hl_lobby_check`, unit-getest): andere game → niet tonen; ontbrekend/ongeldig `proto` of andere engine (`48`) → blokkeren; hoger mod-protocol bij de host → "update de mod" (de launcher werkt zichzelf bij bij de start); lager → "de host moet updaten"; vol; nog geen adres ("de host start nog"). De melding noemt beide versies, bv. *Cannot join: the host has a newer mod (v0.6.0, protocol 48.2); you have v0.5.0 (protocol 48.1). Restart the mod launcher to update.* Bij `JoinLobby` wordt het na `LobbyEnter` opnieuw gecontroleerd (de lijst kan oud zijn).
+- **Host:** `hlmod_host [map] [max] [public|friends|private]` of de knop "Host...". Draait er nog geen multiplayer-spel: `sv_lan 0`, `sv_use_steam_networking 1`, `maxplayers`, `hostname "<naam>'s game"`, `map`. Daarna `CreateLobby` zodra de map draait en het FakeIP bekend is (max. 15 s wachten). Draait er al een multiplayer-spel (bv. via de eigen "Create server" van de game), dan komt er alleen een lobby bij. Stopt de server, dan verlaat de host de lobby (na 4 s zonder map).
+- **Join:** `JoinLobby` → controle → `connect <addr>`. De speler blijft lid van de lobby zolang hij verbonden is. Ook `hlmod_join <id>` en `connect_lobby <id>` (dus `hlmod.exe -- +connect_lobby <id>` op de opdrachtregel).
+- **Uitnodigen:** "Invite friends" (menu, alleen in een multiplayer-spel) of de knop in de browser: `ActivateGameOverlayInviteDialog(lobby)`. Zonder lobby maakt hij eerst een friends-only lobby voor het lopende spel. Staat de overlay uit, dan volgt een melding. Een geaccepteerde uitnodiging komt binnen als `GameLobbyJoinRequested` en wordt een join (met versie-check).
+- **Lobbytype:** public (in de lijst), friends-only of invite-only (private). Let op: met `sv_lan 0` meldt de listen server zich bij Steam zoals bij de eigen "Create server" van de game; een niet-publieke lobby maakt de server dus niet onzichtbaar in de serverlijst van de mod. Gebruik daarvoor een wachtwoord (`sv_password`).
+- **Testmodus** (`HLMOD_TEST=1`) kan geen zichtbare lobby maken: public en friends-only worden private, de game-tag is `half-life-test` (geen echte browser toont die), Host gebruikt `sv_lan 1` (geen FakeIP, niets bij Steam aangemeld) en uitnodigen logt alleen wat het zou doen.
+- **Netwerkprotocol van de mod:** `HLMOD_NET_PROTO` in `src/core/hlmod_net.h`. Ophogen als een wijziging oude en nieuwe mod-versies onverenigbaar maakt; `build.ps1` controleert dat `twofly.json` (`multiplayer.lobby_filter.proto`) hetzelfde zegt.
+
+### LAN (`src/hook/lan.c`)
+
+- Listen server zoals in vanilla (UDP 27015, `sv_lan 1` = alleen het lokale netwerk). Werkt zonder Steam-netwerk (`STEAM_ID_LAN`).
+- De LAN-tab van de browser stuurt een A2S_INFO-query (`Source Engine Query`, met afhandeling van een challenge-antwoord) naar `255.255.255.255` en `127.0.0.1`, poorten 27015-27020, en leest de antwoorden (`hl_a2s_parse`, unit-getest; Source- en oude GoldSrc-indeling). Joinbaar = gamedir `hlmod` en protocol 48. Een server die op beide adressen antwoordt, staat er één keer in.
+- De eigen serverbrowser van de game ("Find servers", LAN-tab) is niet aangepast en niet getest (daarvoor zou de test moeten klikken).
+
+### Lobby-browser (`src/hook/ui.c`)
+
+- Een paneel in de stijl van de VGUI2-dialogen van de game (serverbrowser, Create Server): de kleuren van `platform/resource/TrackerScheme.res` (olijfgroen, crème tekst, goud voor selectie), Tahoma, 3D-randen, tabs, een lijst met kolommen en knoppen rechtsonder. Schaalt met de vensterhoogte.
+- Tabs **Internet (Steam)** en **LAN**; kolommen naam, spelers, map, versie (of gamedir op het LAN); vinkje "Show incompatible versions"; knoppen **Host...**, **Invite Friends**, **Refresh**, **Join**, **Close**. Dubbelklik of Enter = join, Esc = sluiten, F5 = verversen, pijltjes = selecteren.
+- Host-paneel: map (uit `valve\mapcycle.txt` van de installatie, alleen gelezen, met een vaste lijst als terugval), max. spelers, wie mag joinen.
+- Getekend door de hook met OpenGL bovenop het beeld (in de `SDL_GL_SwapWindow`-hook, met dezelfde 2D-helper als het versielabel). Zolang het paneel open is, krijgt het de muis- en toetsenbordberichten van het spelvenster (subclass), daarna weer de game. Het sluit vanzelf als de game de muis terugpakt.
+- **Menu:** de launcher maakt `cache\generated\GameMenu.res` van de `valve\resource\GameMenu.res` van de installatie (bij elke start gelezen, nooit in de repo) en zet daar vóór Options twee items in: "Steam lobbies" (`engine hlmod_lobbies`) en "Invite friends" (`engine hlmod_invite`, alleen in een multiplayer-spel). De bestandslaag geeft dat bestand terug voor `hlmod\resource\GameMenu.res`.
+- Testcommando's (geen echte invoer): `hlmod_ui open|close|tab steam|lan|refresh|select <n>|join|host|back|ok|incompat 0|1`; in de testmodus ook `hlmod_ui fake` (voorbeeldrijen) en `hlmod_lobby_selftest`.
+
+### Testen (testmodus, één Steam-account, één pc)
+
+Alle runs vanuit een test-kopie van de installatie, windowed 1280x720, zonder geluid, op de achtergrond, zonder focus en zonder muis/toetsenbord (de launcher controleerde elke run: nooit voorgrondvenster, cursor nooit geklemd). Tweede instantie: `--profile <naam>` (eigen profiel `My Games\Half-Life-test-<naam>`, eigen mutexnaam zodat `hl.exe` een tweede keer start) met `-- -port 27025`. Servers alleen `sv_lan 1` met `sv_password`, niets bij een master aangemeld.
+
+| Wat | Hoe | Uitkomst |
+|---|---|---|
+| Steam-binding, commando's | log van de hook | flat API gebonden, ingelogd; 10 consolecommando's geregistreerd |
+| Lobby maken/zoeken/verlaten | `hlmod_lobby_selftest`: onzichtbare lobby met tag `half-life-test` → zoeken met filter `game` + `proto` (na 2 s; meteen na `SetLobbyData` vindt Steam hem nog niet) → metadata teruglezen → versie-check → zoeken op `half-life` (mag hem niet bevatten) → verlaten → private lobby → `JoinLobby` erop (`LobbyEnter`) → verlaten | 11/11 PASS |
+| Host-flow | `hlmod_host` in het hoofdmenu | listen server start, private lobby met `map`, `players`, `addr`; tweede Host = "already open"; `disconnect` → lobby verlaten; lobby voor een spel gestart met `maxplayers`/`map` |
+| `+connect_lobby` op de opdrachtregel | niet-bestaand lobby-id | `JoinLobby` → "it no longer exists" |
+| Uitnodigen | `hlmod_invite` | testmodus: alleen gelogd, niemand uitgenodigd |
+| LAN host + join | instantie 1 Host, instantie 2 LAN-tab → select → Join | gevonden (`hlmod`, 1/4), verbonden; `status` toont 2 spelers (`STEAM_ID_LAN`), lobby `players` 1 → 2 → 1 |
+| mod ↔ gewone HL | `--gamedir valve` in één instantie | beide richtingen geweigerd door de engine (zie tabel boven); de LAN-tab toont de `valve`-server grijs met uitleg |
+| Versiemelding | `hlmod_ui fake` + join op een rij met `48.2` | melding met beide versies (screenshot) |
+| Schrijf-audit | `writes.log` van alle runs | geen `HLDIR` |
+
+**Niet getest (kan niet met één account op één pc):** joinen via internet/FakeIP (Steam Datagram Relay), een publieke lobby die een ander ziet, een echte uitnodiging via de overlay en het accepteren ervan (`GameLobbyJoinRequested`), "Deelnemen aan spel" via de vriendenlijst, de eigen serverbrowser van de game, de situatie zonder draaiende Steam. Twee instanties met hetzelfde account kunnen niet als twee verschillende spelers in een Steam-lobby; het LAN-deel kon wel met twee instanties. Wat de eigenaar met een tweede account of pc moet nagaan: zie de README.
+
 ## Status van de `TODO(steam-vanilla)`-lijst (fase 1)
 
 1. `twofly.json`: echte SHA-256's ingevuld (`hl.exe`, `hw.dll`, `FileSystem_Stdio.dll`, `valve/liblist.gam`) + `steam_buildid`. **Klaar.**
@@ -222,4 +299,4 @@ Na alle runs zijn de vanilla-kopie, de test-installatie en de echte Steam-instal
 
 ## Nog niet gedaan
 
-Steam-lobbies, `client.dll`/`hl.dll` uit de SDK, repack, TwoFly-issue (pas bij de eerste speelbare release).
+`client.dll`/`hl.dll` uit de SDK, repack, TwoFly-issue (pas bij de eerste speelbare release), een dedicated server via de launcher (`hlds.exe` zit in de installatie, maar de launcher start hem nog niet), internet-multiplayer met twee accounts testen (zie "Fase 5").

@@ -2,7 +2,7 @@
   "id": "half-life",
   "title": "Half-Life",
   "type": "mod",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "requires_vanilla": {
     "files": ["hl.exe", "hw.dll", "FileSystem_Stdio.dll", "valve/liblist.gam"],
     "sha256": {
@@ -21,6 +21,11 @@
     "lan": true,
     "steam": true,
     "steam_app_id": 70,
-    "lobby_filter": { "game": "half-life", "proto": "48.1" }
+    "lobby_filter": { "game": "half-life", "proto": "48.1" },
+    "gamedir": "hlmod",
+    "nat_traversal": "steam-fakeip",
+    "vac": false,
+    "joins_vanilla_servers": false,
+    "dedicated_server": false
   }
 }
