@@ -110,6 +110,18 @@ static void test_release(void)
     CHECK(!strcmp(r.zip_name, "half-life-online-0.2.0.zip"));
     CHECK(strstr(r.zip_url, "/download/v0.2.0/half-life-online-0.2.0.zip") != NULL);
     CHECK(strstr(r.sums_url, "/checksums.txt") != NULL);
+    CHECK(r.stub_url[0] == 0); /* no repack stub in this release */
+    {
+        const char *j2 =
+            "{\"tag_name\":\"v0.6.0\",\"assets\":["
+            "{\"browser_download_url\":\"https://github.com/patatties/half-life-online/releases/download/v0.6.0/half-life-repack-stub-0.6.0.exe\"},"
+            "{\"browser_download_url\":\"https://github.com/patatties/half-life-online/releases/download/v0.6.0/checksums.txt\"},"
+            "{\"browser_download_url\":\"https://github.com/patatties/half-life-online/releases/download/v0.6.0/half-life-online-0.6.0.zip\"}]}";
+        CHECK(hl_release_parse(j2, &r));
+        CHECK(!strcmp(r.stub_name, "half-life-repack-stub-0.6.0.exe"));
+        CHECK(strstr(r.stub_url, "/v0.6.0/half-life-repack-stub-0.6.0.exe") != NULL);
+        CHECK(!strcmp(r.zip_name, "half-life-online-0.6.0.zip"));
+    }
     CHECK(!hl_release_parse("{\"tag_name\":\"v1.0.0\",\"assets\":[]}", &r));          /* no assets */
     CHECK(!hl_release_parse("{\"message\":\"Not Found\"}", &r));
     CHECK(!hl_release_parse("{\"tag_name\":\"v1\",\"assets\":[{\"browser_download_url\":\"https://x/y/other.zip\"}]}", &r));

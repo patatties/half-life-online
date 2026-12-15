@@ -1,12 +1,21 @@
 #include <winver.h>
 #include "version.h"
 
-#ifdef HLMOD_HOOK_DLL
+#if defined(HLMOD_HOOK_DLL)
 #define FDESC "Half-Life mod hook (hlmod_hook.dll)"
 #define FNAME "hlmod_hook.dll"
+#define PNAME "Half-Life mod (half-life-online)"
+#elif defined(HLMOD_STUB)
+#define FDESC "Half-Life"
+#define FNAME "Half-Life.exe"
+#define PNAME "Half-Life (repack, half-life-online)"
+1 ICON "src/res/hlmod.ico"
+1 24 "src/res/hlmod.manifest"
 #else
 #define FDESC "Half-Life mod launcher"
 #define FNAME "hlmod.exe"
+#define PNAME "Half-Life mod (half-life-online)"
+1 ICON "src/res/hlmod.ico"
 1 24 "src/res/hlmod.manifest"
 #endif
 
@@ -26,9 +35,12 @@ BEGIN
     BEGIN
       VALUE "FileDescription", FDESC
       VALUE "FileVersion", HLMOD_VERSION_FULL
-      VALUE "ProductName", "Half-Life mod (half-life-online)"
+      VALUE "ProductName", PNAME
       VALUE "ProductVersion", HLMOD_VERSION_FULL
       VALUE "OriginalFilename", FNAME
+      VALUE "InternalName", FNAME
+      VALUE "CompanyName", "half-life-online (unofficial mod, not affiliated with Valve)"
+      VALUE "LegalCopyright", "Mod code: MIT license. Half-Life: Valve Corporation."
     END
   END
   BLOCK "VarFileInfo"

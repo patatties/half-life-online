@@ -261,6 +261,12 @@ int hl_release_parse(const char *json, hl_release *out)
                 strcpy(out->zip_name, name);
                 strcpy(out->zip_url, url);
             }
+        } else if (strncmp(name, "half-life-repack-stub-", 22) == 0) {
+            size_t l = strlen(name);
+            if (l > 4 && _stricmp(name + l - 4, ".exe") == 0 && !out->stub_url[0] && l < sizeof out->stub_name) {
+                strcpy(out->stub_name, name);
+                strcpy(out->stub_url, url);
+            }
         }
     }
     return out->zip_url[0] && out->sums_url[0];

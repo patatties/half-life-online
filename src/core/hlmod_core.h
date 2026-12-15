@@ -36,8 +36,10 @@ typedef struct {
     char zip_name[128];    /* half-life-online-*.zip */
     char zip_url[512];
     char sums_url[512];    /* checksums.txt */
+    char stub_name[128];   /* optional: half-life-repack-stub-*.exe (repack stub, fase 6) */
+    char stub_url[512];
 } hl_release;
-/* Returns 1 when tag, a mod zip and checksums.txt were all found. */
+/* Returns 1 when tag, a mod zip and checksums.txt were all found (the stub is optional). */
 int hl_release_parse(const char *json, hl_release *out);
 
 /* ---- GameMenu.res: add the (non-clickable) version item ---- */

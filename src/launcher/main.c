@@ -22,7 +22,7 @@ enum { EXIT_BAD_ARGS = 64, EXIT_NO_HL = 2, EXIT_INJECT = 3, EXIT_START = 4 };
 typedef struct {
     wchar_t hl_dir[MAX_PATH];
     int test, windowed, fullscreen, borderless, mute, no_input;
-    int no_update, updated, dry_run;
+    int no_update, updated, dry_run, no_migrate;
     int width, height;          /* -1 = not given */
     int fps_max, hud_scale, vsync; /* -1 = not given */
     int mode_given;
@@ -51,6 +51,8 @@ static const wchar_t *HELP =
     L"                         focus changes and mouse SystemParametersInfo; window stays behind\n"
     L"  --no-update            do not check GitHub for a newer mod (or env HLMOD_NO_UPDATE=1)\n"
     L"  --dry-run              print the hl.exe command line and exit (starts nothing)\n"
+    L"  --no-migrate           skip the one-time copy of saves/config from the Half-Life dir\n"
+    L"                         (the repack passes this: its Half-Life dir is its own cache)\n"
     L"  --quit-after <sec>     close the game window after <sec> seconds (WM_CLOSE, then\n"
     L"                         terminate it after 20 s if it is still running)\n"
     L"  --capture <file.bmp>   with --quit-after: save ONLY the game window (PrintWindow)\n"
@@ -251,6 +253,7 @@ static int parse_args(int argc, wchar_t **argv, options *o)
         else if (!wcscmp(a, L"--no-update")) o->no_update = 1;
         else if (!wcscmp(a, L"--updated")) o->updated = 1;
         else if (!wcscmp(a, L"--dry-run")) o->dry_run = 1;
+        else if (!wcscmp(a, L"--no-migrate")) o->no_migrate = 1;
         else if (!wcscmp(a, L"--quit-after") && i + 1 < argc) o->quit_after = _wtoi(argv[++i]);
         else if (!wcscmp(a, L"--capture") && i + 1 < argc) wcsncpy(o->capture, argv[++i], MAX_PATH - 1);
         else if (!wcscmp(a, L"--script") && i + 1 < argc) wcsncpy(o->script, argv[++i], MAX_PATH - 1);
@@ -479,7 +482,8 @@ int wmain(int argc, wchar_t **argv)
     _snwprintf(hl_exe, MAX_PATH, L"%ls\\hl.exe", hl_dir);
     _snwprintf(dll, MAX_PATH, L"%ls\\hlmod_hook.dll", launcher_dir);
 
-    hl_migrate(hl_dir, mygames, o.dry_run); /* once: saves/config of the existing install (read-only there) */
+    if (o.no_migrate) hl_log("migrate: skipped (--no-migrate)");
+    else hl_migrate(hl_dir, mygames, o.dry_run); /* once: saves/config of the existing install (read-only there) */
     resolve_settings(&o, mygames, &st);
     memset(&dm, 0, sizeof dm);
     dm.dmSize = sizeof dm;

@@ -84,6 +84,7 @@ Push-Location $root   # resource paths are relative to the repo root
 try {
     Run $rc @('-I', $gen, '-I', "$root\src\res", '-O', 'coff', "src\res\hlmod.rc", "$obj\hlmod_exe.res.o")
     Run $rc @('-I', $gen, '-I', "$root\src\res", '-DHLMOD_HOOK_DLL', '-O', 'coff', "src\res\hlmod.rc", "$obj\hlmod_dll.res.o")
+    Run $rc @('-I', $gen, '-I', "$root\src\res", '-DHLMOD_STUB', '-O', 'coff', "src\res\hlmod.rc", "$obj\hlmod_stub.res.o")
 
     Run $cc ($common + @('-municode', '-static', '-s', '-o', "$stage\launcher\hlmod.exe",
         "$root\src\launcher\main.c", "$root\src\launcher\updater.c", "$root\src\launcher\testwin.c", "$root\src\launcher\migrate.c") + $core + @("$obj\hlmod_exe.res.o", "-lwinhttp", "-lgdi32", "-luser32") + $sys)
@@ -91,6 +92,16 @@ try {
     Run $cc ($common + @('-shared', '-static', '-s', '-o', "$stage\launcher\hlmod_hook.dll",
         "$root\src\hook\dllmain.c", "$root\src\hook\vfs.c", "$root\src\hook\iat.c", "$root\src\hook\engine.c",
         "$root\src\hook\steam.c", "$root\src\hook\lan.c", "$root\src\hook\ui.c") + $core + @("$obj\hlmod_dll.res.o", "-lpsapi", "-lopengl32", "-lgdi32", "-luser32", "-lws2_32") + $sys)
+
+    # repack (fase 6): the stub Half-Life.exe and the build tool hlrepack.exe (not part of the mod zip)
+    $stub = Join-Path $build "stub\Half-Life.exe"
+    New-Item -ItemType Directory -Force (Split-Path $stub) | Out-Null
+    Run $cc ($common + @('-I', "$root\src\repack", '-municode', '-mwindows', '-static', '-s', '-o', $stub,
+        "$root\src\repack\stub.c", "$root\src\repack\hlrpk.c", "$root\src\launcher\updater.c") + $core + @("$obj\hlmod_stub.res.o", '-lcabinet', '-lwinhttp', '-lgdi32', '-luser32') + $sys)
+    Run $cc ($common + @('-I', "$root\src\repack", '-static', '-s', '-o', (Join-Path $build 'hlrepack.exe'),
+        "$root\src\repack\pack.c", "$root\src\repack\hlrpk.c") + $core + @('-lcabinet') + $sys)
+    $rtests = Join-Path $build 'test_repack.exe'
+    Run $cc ($common + @('-I', "$root\src\repack", '-static', '-o', $rtests, "$root\tests\test_repack.c", "$root\src\repack\hlrpk.c"))
 
     $tests = Join-Path $build 'test_core.exe'
     Run $cc ($common + @('-static', '-o', $tests, "$root\tests\test_core.c", "$root\src\hook\iat.c") + $core + $sys)
@@ -103,6 +114,8 @@ if (-not $SkipTests) {
     Write-Host '--- unit tests'
     & $tests
     if ($LASTEXITCODE -ne 0) { throw 'unit tests failed' }
+    & $rtests
+    if ($LASTEXITCODE -ne 0) { throw 'repack unit tests failed' }
     & $smoke "$stage\launcher\hlmod_hook.dll"
     if ($LASTEXITCODE -ne 0) { throw "hook smoke test failed" }
 }
@@ -114,7 +127,14 @@ $zip = Join-Path $out $zipName
 if (Test-Path $zip) { Remove-Item $zip }
 Run (Join-Path $env:SystemRoot 'System32\tar.exe') @('-a', '-c', '-f', $zip, '-C', $stage, 'launcher', 'hlmod', 'twofly.json')
 $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-[IO.File]::WriteAllText((Join-Path $out 'checksums.txt'), "$sha  $zipName`n")
+# repack stub as a separate release asset (AGENTS.md 6.1): repacks swap their stub part with it
+$stubName = $zipName -replace '^half-life-online-', 'half-life-repack-stub-' -replace '\.zip$', '.exe'
+Get-ChildItem $out -Filter 'half-life-repack-stub-*.exe' | Where-Object Name -ne $stubName | Remove-Item
+Copy-Item $stub (Join-Path $out $stubName) -Force
+$ssha = (Get-FileHash (Join-Path $out $stubName) -Algorithm SHA256).Hash.ToLower()
+[IO.File]::WriteAllText((Join-Path $out 'checksums.txt'), "$sha  $zipName`n$ssha  $stubName`n")
+[IO.File]::WriteAllText((Join-Path $out 'mod-version.txt'), "$full`n")
 Write-Host "zip:       $zip"
+Write-Host "stub:      $(Join-Path $out $stubName)"
 Write-Host "checksums: $out\checksums.txt  ($sha)"
 Write-Host 'ok (no release, tag or upload made)'

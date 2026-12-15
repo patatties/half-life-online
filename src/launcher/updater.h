@@ -18,4 +18,15 @@ hlu_result hl_update_run(const wchar_t *modroot, const wchar_t *mygames);
 /* Deletes leftover *.old files under modroot from a previous update. */
 void hl_update_cleanup_old(const wchar_t *modroot);
 
+/* Shared with the repack stub (src/repack/stub.c). */
+/* GET url (WinHTTP). Returns the HTTP status, 0 on a network failure; on 200 *out
+ * is a malloc'd NUL-terminated body of *outlen bytes (at most maxlen). */
+int hl_http_get(const char *url8, int timeout_ms, int accept_json, size_t maxlen,
+                unsigned char **out, size_t *outlen);
+void hl_mkdirs(const wchar_t *dir);
+/* Deletes a directory tree we created; never follows reparse points. */
+void hl_rmtree(const wchar_t *dir);
+/* Extracts a zip with the Windows tar.exe (bsdtar). 1 on success. */
+int hl_extract_zip(const wchar_t *zip, const wchar_t *dest);
+
 #endif

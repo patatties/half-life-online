@@ -31,7 +31,7 @@ static const char *k_dl_prefix = "https://github.com/patatties/half-life-online/
 /* ------------------------------------------------------------ http --- */
 
 /* Returns HTTP status, or 0 on network failure. *out is malloc'd. */
-static int http_get(const char *url8, int timeout_ms, int accept_json, size_t maxlen,
+int hl_http_get(const char *url8, int timeout_ms, int accept_json, size_t maxlen,
                     unsigned char **out, size_t *outlen)
 {
     wchar_t url[1024], host[256], path[1024];
@@ -117,7 +117,7 @@ static int write_file(const wchar_t *path, const void *data, size_t len)
     return ok;
 }
 
-static void mkdirs(const wchar_t *dir)
+void hl_mkdirs(const wchar_t *dir)
 {
     wchar_t t[MAX_PATH];
     wchar_t *p;
@@ -129,7 +129,7 @@ static void mkdirs(const wchar_t *dir)
 }
 
 /* Recursively deletes a directory we created (staging). */
-static void rmtree(const wchar_t *dir)
+void hl_rmtree(const wchar_t *dir)
 {
     wchar_t pat[MAX_PATH], p[MAX_PATH];
     WIN32_FIND_DATAW fd;
@@ -141,7 +141,7 @@ static void rmtree(const wchar_t *dir)
             if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
             _snwprintf(p, MAX_PATH, L"%ls\\%ls", dir, fd.cFileName);
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue; /* never follow links */
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) rmtree(p);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) hl_rmtree(p);
             else { SetFileAttributesW(p, FILE_ATTRIBUTE_NORMAL); DeleteFileW(p); }
         } while (FindNextFileW(h, &fd));
         FindClose(h);
@@ -197,7 +197,7 @@ static int apply_tree(const wchar_t *stage, const wchar_t *rel, const wchar_t *m
         _snwprintf(src, MAX_PATH, L"%ls\\%ls", stage, relp);
         _snwprintf(dst, MAX_PATH, L"%ls\\%ls", modroot, relp);
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            mkdirs(dst);
+            hl_mkdirs(dst);
             if (!apply_tree(stage, relp, modroot)) { ok = 0; break; }
             continue;
         }
@@ -231,7 +231,7 @@ static void rollback(void)
     hl_log("update: rolled back %d file(s)", g_applied_n);
 }
 
-static int extract_zip(const wchar_t *zip, const wchar_t *dest)
+int hl_extract_zip(const wchar_t *zip, const wchar_t *dest)
 {
     wchar_t sys[MAX_PATH], cmd[2 * MAX_PATH + 64];
     STARTUPINFOW si;
@@ -284,7 +284,7 @@ hlu_result hl_update_run(const wchar_t *modroot, const wchar_t *mygames)
     snprintf(api, sizeof api, "%s%s", test_base ? test_base : "https://api.github.com", k_repo_path);
 
     if (!hl_semver_parse(HLMOD_VERSION, &cur)) { hl_log("update: bad built-in version"); return HLU_FAILED; }
-    st = http_get(api, API_TIMEOUT_MS, 1, MAX_API_BYTES, &body, &blen);
+    st = hl_http_get(api, API_TIMEOUT_MS, 1, MAX_API_BYTES, &body, &blen);
     if (st != 200) {
         hl_log("update: no answer from release API (%s) - starting with the current version",
                st ? "HTTP error" : "offline");
@@ -306,14 +306,14 @@ hlu_result hl_update_run(const wchar_t *modroot, const wchar_t *mygames)
         return HLU_FAILED;
     }
 
-    if (http_get(rel.sums_url, API_TIMEOUT_MS * 3, 0, MAX_API_BYTES, &sums, &slen) != 200 ||
+    if (hl_http_get(rel.sums_url, API_TIMEOUT_MS * 3, 0, MAX_API_BYTES, &sums, &slen) != 200 ||
         !hl_checksums_find((const char *)sums, rel.zip_name, want)) {
         hl_log("update: checksums.txt missing or has no entry for %s, refusing", rel.zip_name);
         free(sums);
         return HLU_FAILED;
     }
     free(sums);
-    if (http_get(rel.zip_url, DL_TIMEOUT_MS, 0, MAX_ZIP_BYTES, &zip, &zlen) != 200) {
+    if (hl_http_get(rel.zip_url, DL_TIMEOUT_MS, 0, MAX_ZIP_BYTES, &zip, &zlen) != 200) {
         hl_log("update: download of %s failed", rel.zip_name);
         return HLU_OFFLINE;
     }
@@ -328,11 +328,11 @@ hlu_result hl_update_run(const wchar_t *modroot, const wchar_t *mygames)
     _snwprintf(stage, MAX_PATH, L"%ls\\staging", dir);
     MultiByteToWideChar(CP_UTF8, 0, rel.zip_name, -1, wname, 160);
     _snwprintf(zpath, MAX_PATH, L"%ls\\%ls", dir, wname);
-    rmtree(stage);
-    mkdirs(stage);
+    hl_rmtree(stage);
+    hl_mkdirs(stage);
     if (!write_file(zpath, zip, zlen)) { hl_log("update: cannot write %s", hl_u8(zpath)); free(zip); return HLU_FAILED; }
     free(zip);
-    if (!extract_zip(zpath, stage)) { hl_log("update: extracting %s failed", rel.zip_name); rmtree(stage); return HLU_FAILED; }
+    if (!hl_extract_zip(zpath, stage)) { hl_log("update: extracting %s failed", rel.zip_name); hl_rmtree(stage); return HLU_FAILED; }
 
     g_applied = (wchar_t(*)[MAX_PATH])calloc(MAX_APPLIED, sizeof *g_applied);
     if (!g_applied) return HLU_FAILED;
@@ -346,7 +346,7 @@ hlu_result hl_update_run(const wchar_t *modroot, const wchar_t *mygames)
     }
     free(g_applied);
     g_applied = NULL;
-    rmtree(stage);
+    hl_rmtree(stage);
     DeleteFileW(zpath);
     return res;
 }
