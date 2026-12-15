@@ -81,7 +81,7 @@ try {
     Run $rc @('-I', $gen, '-I', "$root\src\res", '-DHLMOD_HOOK_DLL', '-O', 'coff', "src\res\hlmod.rc", "$obj\hlmod_dll.res.o")
 
     Run $cc ($common + @('-municode', '-static', '-s', '-o', "$stage\launcher\hlmod.exe",
-        "$root\src\launcher\main.c", "$root\src\launcher\updater.c", "$root\src\launcher\testwin.c") + $core + @("$obj\hlmod_exe.res.o", "-lwinhttp", "-lgdi32", "-luser32") + $sys)
+        "$root\src\launcher\main.c", "$root\src\launcher\updater.c", "$root\src\launcher\testwin.c", "$root\src\launcher\migrate.c") + $core + @("$obj\hlmod_exe.res.o", "-lwinhttp", "-lgdi32", "-luser32") + $sys)
 
     Run $cc ($common + @('-shared', '-static', '-s', '-o', "$stage\launcher\hlmod_hook.dll",
         "$root\src\hook\dllmain.c", "$root\src\hook\vfs.c", "$root\src\hook\iat.c", "$root\src\hook\engine.c") + $core + @("$obj\hlmod_dll.res.o", "-lpsapi", "-lopengl32", "-lgdi32", "-luser32") + $sys)

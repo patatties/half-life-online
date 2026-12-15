@@ -12,6 +12,7 @@
 #include "hlmod_core.h"
 #include "updater.h"
 #include "testwin.h"
+#include "migrate.h"
 #include "version.h"
 
 enum { EXIT_BAD_ARGS = 64, EXIT_NO_HL = 2, EXIT_INJECT = 3, EXIT_START = 4 };
@@ -422,6 +423,7 @@ int wmain(int argc, wchar_t **argv)
     _snwprintf(hl_exe, MAX_PATH, L"%ls\\hl.exe", hl_dir);
     _snwprintf(dll, MAX_PATH, L"%ls\\hlmod_hook.dll", launcher_dir);
 
+    hl_migrate(hl_dir, mygames, o.dry_run); /* once: saves/config of the existing install (read-only there) */
     resolve_settings(&o, mygames, &st);
     memset(&dm, 0, sizeof dm);
     dm.dmSize = sizeof dm;
