@@ -68,11 +68,16 @@ Write-Host "version: $full  (menu: $label)"
 
 $tf = Get-Content (Join-Path $root 'twofly.json') -Raw | ConvertFrom-Json
 if ($tf.version -ne $ver) { throw "twofly.json version ($($tf.version)) != VERSION ($ver)" }
+$netH = Get-Content (Join-Path $root 'src\core\hlmod_net.h') -Raw
+if ($netH -notmatch '#define HLMOD_NET_PROTO (\d+)') { throw 'HLMOD_NET_PROTO not found in hlmod_net.h' }
+if ($tf.multiplayer.lobby_filter.proto -ne "48.$($Matches[1])") {
+    throw "twofly.json multiplayer.lobby_filter.proto ($($tf.multiplayer.lobby_filter.proto)) != 48.$($Matches[1]) (hlmod_net.h)"
+}
 
 # ---- compile ---------------------------------------------------------------
 $common = @('-O2', '-Wall', '-Wextra', '-Wno-unused-parameter', '-D_WIN32_WINNT=0x0A00', '-DUNICODE', '-D_UNICODE',
             "-I$gen", "-I$root\src\core", "-I$root\src\hook", "-I$root\src\launcher")
-$core = @("$root\src\core\hlmod_core.c", "$root\src\core\hlmod_common.c")
+$core = @("$root\src\core\hlmod_core.c", "$root\src\core\hlmod_common.c", "$root\src\core\hlmod_net.c")
 $sys  = @('-lbcrypt', '-lshell32', '-lole32', '-luuid', '-ladvapi32')
 
 Push-Location $root   # resource paths are relative to the repo root
@@ -84,7 +89,8 @@ try {
         "$root\src\launcher\main.c", "$root\src\launcher\updater.c", "$root\src\launcher\testwin.c", "$root\src\launcher\migrate.c") + $core + @("$obj\hlmod_exe.res.o", "-lwinhttp", "-lgdi32", "-luser32") + $sys)
 
     Run $cc ($common + @('-shared', '-static', '-s', '-o', "$stage\launcher\hlmod_hook.dll",
-        "$root\src\hook\dllmain.c", "$root\src\hook\vfs.c", "$root\src\hook\iat.c", "$root\src\hook\engine.c") + $core + @("$obj\hlmod_dll.res.o", "-lpsapi", "-lopengl32", "-lgdi32", "-luser32") + $sys)
+        "$root\src\hook\dllmain.c", "$root\src\hook\vfs.c", "$root\src\hook\iat.c", "$root\src\hook\engine.c",
+        "$root\src\hook\steam.c", "$root\src\hook\lan.c", "$root\src\hook\ui.c") + $core + @("$obj\hlmod_dll.res.o", "-lpsapi", "-lopengl32", "-lgdi32", "-luser32", "-lws2_32") + $sys)
 
     $tests = Join-Path $build 'test_core.exe'
     Run $cc ($common + @('-static', '-o', $tests, "$root\tests\test_core.c", "$root\src\hook\iat.c") + $core + $sys)

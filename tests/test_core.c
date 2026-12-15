@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "hlmod_core.h"
+#include "hlmod_net.h"
 #include "hook.h"
 
 static int g_fail, g_run;
@@ -348,6 +349,159 @@ static void test_settings(void)
     CHECK(!hl_script_line("-1 quit", &lvl, &t, cmd, sizeof cmd));
 }
 
+/* ---- fase 5: lobby metadata, versions, addresses, A2S, menu items ---- */
+static hl_lobby_meta meta(const char *game, const char *proto, const char *ver, const char *addr, int pl, int mx)
+{
+    hl_lobby_meta m;
+    memset(&m, 0, sizeof m);
+    strcpy(m.game, game); strcpy(m.proto, proto); strcpy(m.ver, ver); strcpy(m.addr, addr);
+    m.players = pl; m.max = mx;
+    return m;
+}
+
+static void test_net(void)
+{
+    int e, p;
+    unsigned ip;
+    unsigned short port;
+    unsigned long long id;
+    char b[256];
+    hl_lobby_meta m;
+
+    CHECK(hl_proto_parse("48.1", &e, &p) && e == 48 && p == 1);
+    CHECK(hl_proto_parse("48.12", &e, &p) && p == 12);
+    CHECK(!hl_proto_parse("48", &e, &p));
+    CHECK(!hl_proto_parse("48.1.2", &e, &p));
+    CHECK(!hl_proto_parse("48.x", &e, &p));
+    CHECK(!hl_proto_parse("48.0", &e, &p));
+    CHECK(!hl_proto_parse("048.1", &e, &p));
+    CHECK(!hl_proto_parse("", &e, &p));
+    CHECK(!hl_proto_parse(NULL, &e, &p));
+    hl_proto_ours(b, sizeof b);
+    CHECK(!strcmp(b, "48.1") || HLMOD_NET_PROTO != 1);
+
+    /* metadata filter: other games never listed; versions listed but blocked */
+    m = meta("half-life", "48.1", "0.5.0", "169.254.10.20:27015", 1, 8);
+    CHECK(hl_lobby_listed(&m, HLMOD_LOBBY_GAME));
+    CHECK(hl_lobby_check(&m, HLMOD_LOBBY_GAME, 48, 1) == HL_LOBBY_OK);
+    CHECK(!hl_lobby_listed(&m, HLMOD_LOBBY_GAME_TEST));
+    CHECK(hl_lobby_check(&m, HLMOD_LOBBY_GAME_TEST, 48, 1) == HL_LOBBY_OTHER_GAME);
+    m = meta("Half-Life", "48.1", "0.5.0", "1.2.3.4:27015", 1, 8);
+    CHECK(!hl_lobby_listed(&m, HLMOD_LOBBY_GAME));            /* exact match, case too */
+    m = meta("spacewar", "48.1", "0.5.0", "1.2.3.4:27015", 1, 8);
+    CHECK(hl_lobby_check(&m, HLMOD_LOBBY_GAME, 48, 1) == HL_LOBBY_OTHER_GAME);
+    m = meta("half-life", "48.2", "0.6.0", "1.2.3.4:27015", 1, 8);
+    CHECK(hl_lobby_listed(&m, HLMOD_LOBBY_GAME));
+    CHECK(hl_lobby_check(&m, HLMOD_LOBBY_GAME, 48, 1) == HL_LOBBY_HOST_NEWER);
+    hl_lobby_status_message(HL_LOBBY_HOST_NEWER, &m, "0.5.0", b, sizeof b);
+    CHECK(strstr(b, "v0.6.0") && strstr(b, "48.2") && strstr(b, "v0.5.0") && strstr(b, "48.1") && strstr(b, "update"));
+    CHECK(hl_lobby_check(&m, HLMOD_LOBBY_GAME, 48, 3) == HL_LOBBY_HOST_OLDER);
+    hl_lobby_status_message(HL_LOBBY_HOST_OLDER, &m, "0.9.0", b, sizeof b);
+    CHECK(strstr(b, "older") && strstr(b, "v0.9.0"));
+    m = meta("half-life", "47.1", "0.5.0", "1.2.3.4:27015", 1, 8);
+    CHECK(hl_lobby_check(&m, HLMOD_LOBBY_GAME, 48, 1) == HL_LOBBY_ENGINE_DIFF);
+    m = meta("half-life", "", "", "1.2.3.4:27015", 1, 8);
+    CHECK(hl_lobby_check(&m, HLMOD_LOBBY_GAME, 48, 1) == HL_LOBBY_BAD_PROTO);
+    hl_lobby_status_message(HL_LOBBY_BAD_PROTO, &m, "0.5.0", b, sizeof b);
+    CHECK(strstr(b, "Cannot join") && strstr(b, "?"));
+    m = meta("half-life", "48.1", "0.5.0", "1.2.3.4:27015", 8, 8);
+    CHECK(hl_lobby_check(&m, HLMOD_LOBBY_GAME, 48, 1) == HL_LOBBY_FULL);
+    m = meta("half-life", "48.1", "0.5.0", "", 1, 8);
+    CHECK(hl_lobby_check(&m, HLMOD_LOBBY_GAME, 48, 1) == HL_LOBBY_NO_ADDR);
+    m = meta("half-life", "48.1", "0.5.0", "1.2.3.4:27015;quit", 1, 8);
+    CHECK(hl_lobby_check(&m, HLMOD_LOBBY_GAME, 48, 1) == HL_LOBBY_NO_ADDR);
+    m = meta("half-life", "48.1", "0.5.\"0;quit", "", 1, 8);
+    hl_lobby_status_message(HL_LOBBY_HOST_NEWER, &m, "0.5.0", b, sizeof b);
+    CHECK(!strchr(b, '"') && !strstr(b, ";quit"));
+    CHECK(!strcmp(hl_lobby_status_short(HL_LOBBY_HOST_NEWER), "update needed"));
+
+    /* addresses: only plain IPv4:port reaches "connect" */
+    CHECK(hl_addr_parse("169.254.1.2:27015", &ip, &port) && ip == 0xA9FE0102u && port == 27015);
+    CHECK(hl_addr_parse("192.168.0.10:1", NULL, NULL));
+    CHECK(!hl_addr_parse("192.168.0.10", NULL, NULL));
+    CHECK(!hl_addr_parse("192.168.0.10:0", NULL, NULL));
+    CHECK(!hl_addr_parse("192.168.0.10:65536", NULL, NULL));
+    CHECK(!hl_addr_parse("256.1.1.1:27015", NULL, NULL));
+    CHECK(!hl_addr_parse("0.1.1.1:27015", NULL, NULL));
+    CHECK(!hl_addr_parse("1.1.1:27015", NULL, NULL));
+    CHECK(!hl_addr_parse("1.1.1.1:27015 ", NULL, NULL));
+    CHECK(!hl_addr_parse("1.1.1.1:27015;quit", NULL, NULL));
+    CHECK(!hl_addr_parse("1.1.1.01:27015", NULL, NULL));
+    CHECK(!hl_addr_parse("evil.example:27015", NULL, NULL));
+    CHECK(!hl_addr_parse(NULL, NULL, NULL));
+    CHECK(hl_connect_string_addr("+connect 169.254.3.4:27015", b, sizeof b) && !strcmp(b, "169.254.3.4:27015"));
+    CHECK(hl_connect_string_addr("connect 10.0.0.2:27016", b, sizeof b) && !strcmp(b, "10.0.0.2:27016"));
+    CHECK(!hl_connect_string_addr("+connect 1.2.3.4:5; rcon x", b, sizeof b));
+    CHECK(!hl_connect_string_addr("", b, sizeof b));
+
+    CHECK(hl_lobby_id_parse("109775240917155840", &id) && id == 0x0186000000000000ULL);
+    CHECK(hl_lobby_id_parse("109775241000000123", &id));
+    CHECK(!hl_lobby_id_parse("76561197960287930", &id));     /* a user id, not a lobby */
+    CHECK(!hl_lobby_id_parse("10977524100000012x", &id));
+    CHECK(!hl_lobby_id_parse("", &id));
+
+    hl_sanitize_text("  He said \"hi\";quit\\ \x01\xff  ", b, sizeof b);
+    CHECK(!strcmp(b, "He said _hi__quit_ __"));
+    hl_sanitize_text("abcdef", b, 4);
+    CHECK(!strcmp(b, "abc"));
+    CHECK(hl_valid_map("crossfire") && hl_valid_map("de_dust2.v1") && !hl_valid_map("a b") && !hl_valid_map("x;quit") &&
+          !hl_valid_map("") && !hl_valid_map("..\\x") && !hl_valid_map(".hidden"));
+
+    /* A2S_INFO */
+    {
+        unsigned char q[64], ch[4] = { 1, 2, 3, 4 };
+        size_t n = hl_a2s_request(q, sizeof q, NULL);
+        hl_a2s_info in;
+        static const unsigned char src[] =
+            "\xFF\xFF\xFF\xFF" "I" "\x30" "My \"LAN\" game\0" "crossfire\0" "hlmod\0" "Half-Life (mod)\0"
+            "\x46\x00" "\x02" "\x08" "\x00" "l" "w" "\x01" "\x00";
+        static const unsigned char gs[] =
+            "\xFF\xFF\xFF\xFF" "m" "192.168.1.5:27015\0" "Old\0" "stalkyard\0" "valve\0" "Half-Life\0"
+            "\x03" "\x10" "\x30" "d" "w" "\x00" "\x01" "http://x\0" "http://y\0" "\x00" "\x01\x00\x00\x00" "\x02\x00\x00\x00"
+            "\x00" "\x01" "\x01" "\x00";
+        static const unsigned char chal[] = "\xFF\xFF\xFF\xFF" "A" "\x0a\x0b\x0c\x0d";
+        CHECK(n == 25 && q[4] == 'T' && !memcmp(q + 5, "Source Engine Query", 20));
+        CHECK(hl_a2s_request(q, sizeof q, ch) == 29 && !memcmp(q + 25, ch, 4));
+        CHECK(hl_a2s_request(q, 10, NULL) == 0);
+        CHECK(hl_a2s_parse(src, sizeof src - 1, &in) && in.kind == 'I' && in.protocol == 48 && !strcmp(in.map, "crossfire") &&
+              !strcmp(in.folder, "hlmod") && in.players == 2 && in.max == 8 && in.type == 'l' && in.password == 1 &&
+              !strcmp(in.name, "My _LAN_ game"));
+        CHECK(!hl_a2s_parse(src, 20, &in));                      /* truncated */
+        CHECK(hl_a2s_parse(gs, sizeof gs - 1, &in) && in.kind == 'm' && !strcmp(in.folder, "valve") && in.players == 3 &&
+              in.max == 16 && in.protocol == 48 && in.secure == 1 && in.bots == 0);
+        CHECK(hl_a2s_parse(chal, sizeof chal - 1, &in) && in.kind == 'A' && in.challenge[3] == 0x0d);
+        CHECK(!hl_a2s_parse((const unsigned char *)"\xFE\xFF\xFF\xFFI", 5, &in));
+    }
+
+    /* GameMenu.res items before Options */
+    {
+        const char *menu =
+            "\"GameMenu\"\n{\n"
+            "\t\"14\"\n\t{\n\t\t\"label\" \"#GameUI_GameMenu_FindServers\"\n\t\t\"command\" \"OpenServerBrowser\"\n\t}\n"
+            "//\t\"16\"\n//\t{\n//\t\t\"command\" \"OpenLoadDemoDialog\"\n//\t}\n"
+            "\t\"18\"\n\t{\n\t\t\"label\" \"#GameUI_GameMenu_Options\"\n\t\t\"command\" \"OpenOptionsDialog\"\n\t}\n"
+            "}\n";
+        hl_menu_item it[2] = { { "Steam Lobbies", "engine hlmod_lobbies", 0, 0 }, { "Invite Friends", "engine hlmod_invite", 1, 1 } };
+        hl_menu_item bad = { "x\"y", "engine q", 0, 0 };
+        char *o = hl_gamemenu_add_items(menu, it, 2, "OpenOptionsDialog");
+        const char *a, *bb, *c;
+        CHECK(o != NULL);
+        if (o) {
+            a = strstr(o, "Steam Lobbies");
+            bb = strstr(o, "\"engine hlmod_invite\"\n\t\t\"OnlyInGame\" \"1\"\n\t\t\"notsingle\" \"1\"");
+            c = strstr(o, "\t\"18\"");
+            CHECK(a && bb && c && a < bb && bb < c && strstr(o, "OpenServerBrowser") < a);
+            CHECK(strstr(o, "\t\"1401\"\n\t{\n\t\t\"label\" \"Steam Lobbies\"\n\t\t\"command\" \"engine hlmod_lobbies\"\n\t}\n"));
+            free(o);
+        }
+        o = hl_gamemenu_add_items(menu, it, 1, "NoSuchCommand"); /* -> at the end */
+        CHECK(o && strstr(o, "Steam Lobbies") > strstr(o, "OpenOptionsDialog"));
+        free(o);
+        CHECK(hl_gamemenu_add_items(menu, &bad, 1, NULL) == NULL);
+        CHECK(hl_gamemenu_add_items("no braces", it, 1, NULL) == NULL);
+    }
+}
+
 int main(void)
 {
     test_semver();
@@ -362,6 +516,7 @@ int main(void)
     test_migrate();
     test_iat();
     test_settings();
+    test_net();
     printf("%d checks, %d failed\n", g_run, g_fail);
     return g_fail ? 1 : 0;
 }
