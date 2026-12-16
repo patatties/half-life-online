@@ -67,7 +67,9 @@ Run $cc ($common + @('-municode', '-mwindows', '-static', '-s', '-o', $stub,
     "$root\src\repack\stub.c", "$root\src\repack\hlrpk.c", "$root\src\launcher\updater.c") + $core +
     @('-lcabinet', '-lwinhttp', '-lgdi32', '-luser32') + $sys)
 Run $cc ($common + @('-static', '-s', '-o', (Join-Path $build 'hlpack.exe'),
-    "$root\src\repack\pack.c", "$root\src\repack\hlrpk.c") + $sys)
+    "$root\src\repack\hlpack.c", "$root\src\repack\hlrpk.c", "$root\src\core\hlmod_core.c") + $sys)
+Run $cc ($common + @('-static', '-s', '-o', (Join-Path $build 'hlrepack.exe'),
+    "$root\src\repack\hlrepack.c", "$root\src\repack\hlrpk.c") + $core + @('-lcabinet') + $sys)
 
 # ---- stage + release files -------------------------------------------------
 Copy-Item "$root\game\hlmod\*" "$stage\hlmod" -Recurse

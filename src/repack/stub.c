@@ -1,16 +1,22 @@
-/* Half-Life.exe - single-file wrapper for the non-Steam Half-Life build
- * (2005, 1.1.2.0 / build 3266 / protocol 47, KingSOFT "Half-Life - Non Steam").
+/* Half-Life.exe - stub van de single-file repack (non-Steam Half-Life, 2005,
+ * engine 1.1.2.0 / build 3266 / protocol 47, KingSOFT "Half-Life - Non Steam").
  *
- *   Half-Life.exe = this stub + the whole game as one hlrpk bin + trailer
- *                   (classic_format.h).
+ *   Half-Life.exe = [stub][mod zip][vanilla bin (hlrpk)][trailer 512]  (classic_format.h)
  *
- * At start: check the embedded bin, unpack it once to
- *   Documents\My Games\Half-Life\cache\game\<id16>\
- * (checked per file with SHA-256; later starts only compare sizes and repair
- * what differs), then start <that folder>\hl.exe -nomaster -insecure and wait
- * for it. Nothing is written next to the exe. No Steam.
- * Log: Documents\My Games\Half-Life\logs\classic.log
- * Prototype (work\nosteam): no mod part and no updater yet.
+ * Bij elke start:
+ *  1. trailer + vanilla-bin controleren (content id, label, index-hash);
+ *  2. kijken of er een nieuwere release van patatties/half-life-online is
+ *     (3 s): zip + checksums.txt + eventueel een nieuwe stub downloaden,
+ *     SHA-256 controleren en de exe in-place vervangen (draaiende exe -> .old,
+ *     nieuwe exe ervoor in de plaats, opnieuw starten). Alleen-lezen map: de
+ *     nieuwe mod-zip gaat naar cache\update\ en wordt van daar gebruikt;
+ *  3. de vanilla eenmalig uitpakken naar
+ *     Documents\My Games\Half-Life\cache\game\<id16>\ (SHA-256 per bestand;
+ *     daarna alleen groottecontrole en herstel van wat ontbreekt) en de
+ *     mod-zip daarin uitpakken (hlmod-map);
+ *  4. hl.exe -game hlmod -nomaster -insecure (+ eigen argumenten) starten
+ *     vanuit die map en wachten op het exitcode.
+ * Niets naast de exe behalve de update zelf. Log: My Games\Half-Life\logs\stub.log
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -28,6 +34,14 @@
 
 enum { EXIT_BAD_BIN = 5, EXIT_UNPACK = 6, EXIT_SELF = 7 };
 
+#define API_TIMEOUT_MS 3000
+#define DL_TIMEOUT_MS  30000
+#define MAX_ZIP_BYTES  (64u << 20)
+#define MAX_STUB_BYTES (16u << 20)
+
+static const char *k_repo_path = "/repos/patatties/half-life-online/releases/latest";
+static const char *k_dl_prefix = "https://github.com/patatties/half-life-online/releases/download/";
+
 static int g_test;
 static HWND g_progress;
 
@@ -41,6 +55,12 @@ static void fail_msg(const wchar_t *title, const wchar_t *fmt, ...)
     msg[2047] = 0;
     hl_log("ERROR: %s", hl_u8(msg));
     if (!g_test) MessageBoxW(NULL, msg, title, MB_OK | MB_ICONERROR);
+}
+
+static int file_exists(const wchar_t *p)
+{
+    DWORD a = GetFileAttributesW(p);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 static int read_at(HANDLE f, uint64_t off, void *buf, DWORD n)
@@ -119,8 +139,6 @@ static void append_arg(wchar_t *cmd, size_t cap, const wchar_t *a)
     if (quote && n + 1 < cap) cmd[n++] = L'"';
     cmd[n] = 0;
 }
-
-/* ---------------------------------------------------- progress window --- */
 
 static wchar_t g_progress_text[128] = L"Preparing Half-Life (first start)...";
 
@@ -206,6 +224,18 @@ static int read_self(selfinfo *s)
     s->exe_size = (uint64_t)sz.QuadPart;
     CloseHandle(f);
     return ok;
+}
+
+/* Leest [off, off+len) van de draaiende exe. */
+static unsigned char *read_self_part(const selfinfo *s, uint64_t off, uint64_t len)
+{
+    HANDLE f = CreateFileW(s->self, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    unsigned char *b;
+    if (f == INVALID_HANDLE_VALUE) return NULL;
+    b = (unsigned char *)malloc((size_t)len + 1);
+    if (b && !read_at(f, off, b, (DWORD)len)) { free(b); b = NULL; }
+    CloseHandle(f);
+    return b;
 }
 
 /* ---------------------------------------------------------- the bin --- */
@@ -383,7 +413,7 @@ static int marker_ok(const wchar_t *marker, const char *id)
     return ok;
 }
 
-/* Unpacks the game to <mygames>\cache\game\<id16>\ (out). */
+/* Pakt de vanilla uit naar <mygames>\cache\game\<id16>\ (out). */
 static int ensure_game(binfile *b, const wchar_t *mygames, wchar_t out[MAX_PATH])
 {
     wchar_t base[MAX_PATH], marker[MAX_PATH];
@@ -424,7 +454,7 @@ static int ensure_game(binfile *b, const wchar_t *mygames, wchar_t out[MAX_PATH]
     }
     if (!unpack_entries(b, out, todo, n, full)) {
         progress_close();
-        fail_msg(L"Half-Life", L"Could not unpack Half-Life to\n%ls\n\nIs the disk full? Details: %ls\\logs\\classic.log", out, mygames);
+        fail_msg(L"Half-Life", L"Could not unpack Half-Life to\n%ls\n\nIs the disk full? Details: %ls\\logs\\stub.log", out, mygames);
         free(todo);
         return 0;
     }
@@ -432,6 +462,241 @@ static int ensure_game(binfile *b, const wchar_t *mygames, wchar_t out[MAX_PATH]
     free(todo);
     write_file(marker, b->h.content_id, 64);
     hl_log("game: %d file(s) unpacked in %lu ms", n, GetTickCount() - t0);
+    return 1;
+}
+
+/* Pakt de mod-zip (bytes, al SHA-gecontroleerd door de aanroeper) in de
+ * vanillamap uit (hlmod\liblist.gam enz.) en zet een marker per sha. */
+static int ensure_mod(const unsigned char *zip, size_t len, const char *sha, const wchar_t *mygames, const wchar_t *vdir)
+{
+    wchar_t base[MAX_PATH], marker[MAX_PATH], zpath[MAX_PATH];
+    char id16[17], got[65];
+    hlrpk_short_id(sha, id16);
+    _snwprintf(base, MAX_PATH, L"%ls\\cache\\mod", mygames);
+    hl_mkdirs(base);
+    _snwprintf(marker, MAX_PATH, L"%ls\\%hs.ok", base, id16);
+    if (marker_ok(marker, sha)) {
+        hl_log("mod: %hs already applied", id16);
+        return 1;
+    }
+    if (!hl_sha256_hex(zip, len, got) || strcmp(got, sha) != 0) {
+        fail_msg(L"Half-Life", L"The mod part of Half-Life.exe is damaged (SHA-256 mismatch).");
+        return 0;
+    }
+    _snwprintf(zpath, MAX_PATH, L"%ls\\%hs.zip", base, id16);
+    if (!write_file(zpath, zip, len) || !hl_extract_zip(zpath, vdir)) {
+        DeleteFileW(zpath);
+        fail_msg(L"Half-Life", L"Could not unpack the mod part to\n%ls", vdir);
+        return 0;
+    }
+    DeleteFileW(zpath);
+    write_file(marker, sha, 64);
+    hl_log("mod: %s unpacked into %s", id16, hl_u8(vdir));
+    return 1;
+}
+
+/* ------------------------------------------------------------ update --- */
+
+/* Nieuwere mod, bewaard in cache\update\ omdat de exe-map alleen-lezen is. */
+typedef struct {
+    char version[48], sha[65], name[128];
+    wchar_t path[MAX_PATH];
+} pending_mod;
+
+static int load_pending(const wchar_t *mygames, pending_mod *p)
+{
+    wchar_t f[MAX_PATH];
+    char *t, *l, *ctx = NULL;
+    memset(p, 0, sizeof *p);
+    _snwprintf(f, MAX_PATH, L"%ls\\cache\\update\\pending.txt", mygames);
+    if (!(t = read_small(f))) return 0;
+    for (l = strtok_s(t, "\r\n", &ctx); l; l = strtok_s(NULL, "\r\n", &ctx)) {
+        if (!strncmp(l, "version=", 8)) snprintf(p->version, sizeof p->version, "%s", l + 8);
+        else if (!strncmp(l, "sha256=", 7)) snprintf(p->sha, sizeof p->sha, "%s", l + 7);
+        else if (!strncmp(l, "name=", 5)) snprintf(p->name, sizeof p->name, "%s", l + 5);
+    }
+    free(t);
+    if (!p->version[0] || strlen(p->sha) != 64 || !p->name[0] || strpbrk(p->name, "\\/:") || strstr(p->name, "..")) return 0;
+    _snwprintf(p->path, MAX_PATH, L"%ls\\cache\\update\\%hs", mygames, p->name);
+    return file_exists(p->path);
+}
+
+static int url_allowed(const char *url, const char *test_base)
+{
+    if (test_base) return strncmp(url, test_base, strlen(test_base)) == 0;
+    return strncmp(url, k_dl_prefix, strlen(k_dl_prefix)) == 0;
+}
+
+typedef struct {
+    char version[48], name[128], sha[65];
+    unsigned char *zip;
+    size_t zip_len;
+    unsigned char *stub; /* NULL = huidige stub houden */
+    size_t stub_len;
+} new_release;
+
+/* 1 = nieuwere release gedownload en gecontroleerd (r gevuld); 0 = niets te doen. */
+static int fetch_update(const char *cur_version, new_release *r)
+{
+    char api[300], *test_base = NULL, envbuf[256], want[65], got[65], swant[65];
+    unsigned char *body = NULL, *sums = NULL;
+    size_t blen, slen;
+    hl_release rel;
+    hl_semver cur, latest;
+    int st;
+    memset(r, 0, sizeof *r);
+    if (GetEnvironmentVariableA("HLMOD_UPDATE_API", envbuf, sizeof envbuf) > 0 && envbuf[0]) {
+        if (!strncmp(envbuf, "http://127.0.0.1:", 17) || !strncmp(envbuf, "http://localhost:", 17)) {
+            test_base = envbuf;
+            hl_log("update: TEST api override %s", envbuf);
+        } else {
+            hl_log("update: ignoring HLMOD_UPDATE_API (only http://127.0.0.1:/localhost: allowed)");
+        }
+    }
+    snprintf(api, sizeof api, "%s%s", test_base ? test_base : "https://api.github.com", k_repo_path);
+    if (!hl_semver_parse(cur_version, &cur)) { hl_log("update: bad current version %s", cur_version); return 0; }
+    st = hl_http_get(api, API_TIMEOUT_MS, 1, 1 << 20, &body, &blen);
+    if (st != 200) {
+        hl_log("update: no answer from the release API (%s) - starting with the current mod %s",
+               st ? "HTTP error" : "offline", cur_version);
+        return 0;
+    }
+    if (!hl_release_parse((const char *)body, &rel) || !hl_semver_parse(rel.tag, &latest)) {
+        hl_log("update: latest release has no usable tag/zip/checksums.txt");
+        free(body);
+        return 0;
+    }
+    free(body);
+    if (hl_semver_compare(&latest, &cur) <= 0) {
+        hl_log("update: up to date (mod %s, latest release %s)", cur_version, rel.tag);
+        return 0;
+    }
+    hl_log("update: newer release %s found (mod %s)%s", rel.tag, cur_version, rel.stub_url[0] ? ", with a new stub" : "");
+    if (!url_allowed(rel.zip_url, test_base) || !url_allowed(rel.sums_url, test_base) ||
+        (rel.stub_url[0] && !url_allowed(rel.stub_url, test_base))) {
+        hl_log("update: asset URL outside the allowed prefix, refusing");
+        return 0;
+    }
+    if (hl_http_get(rel.sums_url, API_TIMEOUT_MS * 3, 0, 1 << 20, &sums, &slen) != 200 ||
+        !hl_checksums_find((const char *)sums, rel.zip_name, want)) {
+        hl_log("update: checksums.txt missing or without %s, refusing", rel.zip_name);
+        free(sums);
+        return 0;
+    }
+    if (hl_http_get(rel.zip_url, DL_TIMEOUT_MS, 0, MAX_ZIP_BYTES, &r->zip, &r->zip_len) != 200) {
+        hl_log("update: download of %s failed", rel.zip_name);
+        free(sums);
+        return 0;
+    }
+    if (!hl_sha256_hex(r->zip, r->zip_len, got) || strcmp(got, want) != 0) {
+        hl_log("update: SHA-256 mismatch for %s (expected %s, got %s) - NOT installing", rel.zip_name, want, got);
+        free(sums);
+        free(r->zip);
+        r->zip = NULL;
+        return 0;
+    }
+    hl_log("update: SHA-256 ok for %s (%s)", rel.zip_name, got);
+    if (rel.stub_url[0]) {
+        if (!hl_checksums_find((const char *)sums, rel.stub_name, swant) ||
+            hl_http_get(rel.stub_url, DL_TIMEOUT_MS, 0, MAX_STUB_BYTES, &r->stub, &r->stub_len) != 200 ||
+            !hl_sha256_hex(r->stub, r->stub_len, got) || strcmp(got, swant) != 0 ||
+            r->stub_len < 1024 || r->stub[0] != 'M' || r->stub[1] != 'Z') {
+            hl_log("update: new stub %s missing from checksums.txt, not downloaded or bad hash - keeping the current stub",
+                   rel.stub_name);
+            free(r->stub);
+            r->stub = NULL;
+            r->stub_len = 0;
+        } else {
+            hl_log("update: SHA-256 ok for %s", rel.stub_name);
+        }
+    }
+    free(sums);
+    snprintf(r->version, sizeof r->version, "%s", rel.tag[0] == 'v' ? rel.tag + 1 : rel.tag);
+    snprintf(r->name, sizeof r->name, "%s", rel.zip_name);
+    strcpy(r->sha, want);
+    return 1;
+}
+
+/* Schrijft <self>.new = stub (nieuw of huidig) + nieuwe zip + vanilla-bin van de
+ * huidige exe + trailer, en wisselt die in: draaiende exe -> .old. */
+static int replace_self(const selfinfo *s, const new_release *r)
+{
+    wchar_t nw[MAX_PATH], old[MAX_PATH];
+    unsigned char *stub = r->stub;
+    size_t stub_len = r->stub_len;
+    hlcp_trailer t = s->tr;
+    uint8_t tb[HLCP_TRAILER_SIZE];
+    HANDLE f, self;
+    int ok = 0;
+    _snwprintf(nw, MAX_PATH, L"%ls.new", s->self);
+    _snwprintf(old, MAX_PATH, L"%ls.old", s->self);
+    f = CreateFileW(nw, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) { hl_log("update: cannot write next to the exe (%lu)", GetLastError()); return 0; }
+    if (!stub) {
+        stub = read_self_part(s, 0, s->tr.mod_off);
+        stub_len = (size_t)s->tr.mod_off;
+    }
+    t.mod_off = stub_len;
+    t.mod_size = r->zip_len;
+    t.bin_off = stub_len + r->zip_len;
+    snprintf(t.mod_version, sizeof t.mod_version, "%s", r->version);
+    snprintf(t.mod_name, sizeof t.mod_name, "%s", r->name);
+    snprintf(t.mod_sha, sizeof t.mod_sha, "%s", r->sha);
+    snprintf(t.version, sizeof t.version, "%s", r->version);
+    hlcp_trailer_write(tb, &t);
+    ok = stub && write_all(f, stub, stub_len) && write_all(f, r->zip, r->zip_len);
+    if (ok) {
+        unsigned char *buf = (unsigned char *)malloc(1u << 20);
+        uint64_t off = 0;
+        self = CreateFileW(s->self, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+        ok = buf && self != INVALID_HANDLE_VALUE;
+        while (ok && off < s->tr.bin_size) {
+            DWORD n = s->tr.bin_size - off > (1u << 20) ? (1u << 20) : (DWORD)(s->tr.bin_size - off);
+            ok = read_at(self, s->tr.bin_off + off, buf, n) && write_all(f, buf, n);
+            off += n;
+        }
+        if (self != INVALID_HANDLE_VALUE) CloseHandle(self);
+        free(buf);
+    }
+    if (ok) ok = write_all(f, tb, sizeof tb);
+    CloseHandle(f);
+    if (stub != r->stub) free(stub);
+    if (!ok) { hl_log("update: writing %s failed", hl_u8(nw)); DeleteFileW(nw); return 0; }
+    DeleteFileW(old);
+    if (!MoveFileExW(s->self, old, MOVEFILE_REPLACE_EXISTING)) {
+        hl_log("update: cannot rename the running exe (%lu)", GetLastError());
+        DeleteFileW(nw);
+        return 0;
+    }
+    if (!MoveFileExW(nw, s->self, 0)) {
+        hl_log("update: cannot put the new exe in place (%lu); restoring", GetLastError());
+        MoveFileExW(old, s->self, 0);
+        DeleteFileW(nw);
+        return 0;
+    }
+    hl_log("update: %s replaced in place (mod %s%s); old exe is %s", hl_u8(s->self), r->version,
+           r->stub ? " + new stub" : "", hl_u8(old));
+    return 1;
+}
+
+static int keep_pending(const wchar_t *mygames, const new_release *r, const char *exe_version, pending_mod *p)
+{
+    wchar_t dir[MAX_PATH], f[MAX_PATH];
+    char text[400];
+    _snwprintf(dir, MAX_PATH, L"%ls\\cache\\update", mygames);
+    hl_mkdirs(dir);
+    memset(p, 0, sizeof *p);
+    _snwprintf(p->path, MAX_PATH, L"%ls\\%hs", dir, r->name);
+    if (!write_file(p->path, r->zip, r->zip_len)) return 0;
+    snprintf(text, sizeof text, "# newer mod, kept here because the exe folder is read-only\r\n"
+             "version=%s\r\nsha256=%s\r\nname=%s\r\n", r->version, r->sha, r->name);
+    _snwprintf(f, MAX_PATH, L"%ls\\pending.txt", dir);
+    if (!write_file(f, text, strlen(text))) return 0;
+    strcpy(p->version, r->version);
+    strcpy(p->sha, r->sha);
+    strcpy(p->name, r->name);
+    hl_log("update: the exe folder is read-only; mod %s kept in %s and used from there "
+           "(the exe keeps mod %s)", r->version, hl_u8(p->path), exe_version);
     return 1;
 }
 
@@ -454,46 +719,130 @@ static int run_wait(wchar_t *cmd, const wchar_t *cwd, DWORD flags, DWORD *code)
     return 1;
 }
 
+static unsigned char *read_bin_file(const wchar_t *path, size_t *len)
+{
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    DWORD sz, got = 0;
+    unsigned char *b;
+    if (f == INVALID_HANDLE_VALUE) return NULL;
+    sz = GetFileSize(f, NULL);
+    if (sz == INVALID_FILE_SIZE || sz > MAX_ZIP_BYTES) { CloseHandle(f); return NULL; }
+    b = (unsigned char *)malloc(sz + 1);
+    if (!b || !ReadFile(f, b, sz, &got, NULL) || got != sz) { free(b); b = NULL; }
+    CloseHandle(f);
+    if (b) *len = sz;
+    return b;
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 {
-    int argc = 0, i, dry_run = 0;
+    int argc = 0, i, no_update = 0, updated = 0, dry_run = 0, have_pending;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     static wchar_t cmd[8192], pass[4096];
-    wchar_t mygames[MAX_PATH], vdir[MAX_PATH];
+    wchar_t mygames[MAX_PATH], vdir[MAX_PATH], old[MAX_PATH], env[8];
     selfinfo s;
     binfile b;
+    pending_mod pend;
+    new_release rel;
+    const char *cur_version;
+    unsigned char *zip = NULL;
+    size_t zip_len = 0;
+    char zip_sha[65];
     DWORD code = 0;
     (void)inst; (void)prev; (void)cmdline; (void)show;
 
     SetErrorMode(SEM_FAILCRITICALERRORS);
     pass[0] = 0;
     for (i = 1; i < argc; i++) {
-        if (!wcscmp(argv[i], L"--test")) g_test = 1;
-        if (!wcscmp(argv[i], L"--dry-run")) dry_run = 1;
+        if (!wcscmp(argv[i], L"--repack-updated") || !wcscmp(argv[i], L"--updated")) { updated = 1; continue; }
+        if (!wcscmp(argv[i], L"--test")) { g_test = 1; append_arg(pass, 4096, argv[i]); continue; }
+        if (!wcscmp(argv[i], L"--no-update")) { no_update = 1; continue; }
+        if (!wcscmp(argv[i], L"--dry-run")) { dry_run = 1; continue; }
         if (!wcscmp(argv[i], L"--")) {
             for (; i < argc; i++) append_arg(pass, 4096, argv[i]);
             break;
         }
         append_arg(pass, 4096, argv[i]);
     }
+    if (GetEnvironmentVariableW(L"HLMOD_NO_UPDATE", env, 8) > 0 && env[0] != L'0') no_update = 1;
 
     if (!hl_mygames_dir(mygames, g_test)) {
         if (!g_test) MessageBoxW(NULL, L"Cannot find the Documents folder.", L"Half-Life", MB_OK | MB_ICONERROR);
         return EXIT_SELF;
     }
-    hl_log_open(mygames, L"classic", 0);
+    hl_log_open(mygames, L"stub", 0);
     memset(&s, 0, sizeof s);
     GetModuleFileNameW(NULL, s.self, MAX_PATH);
-    hl_log("Half-Life classic stub starting: %s%s", hl_u8(s.self), g_test ? " (test mode)" : "");
+    hl_log("Half-Life stub starting: %s%s", hl_u8(s.self), g_test ? " (test mode)" : "");
+
+    _snwprintf(old, MAX_PATH, L"%ls.old", s.self);
+    if (file_exists(old)) {
+        if (DeleteFileW(old)) hl_log("update: removed %s", hl_u8(old));
+        else hl_log("update: %s still in use, removed next time", hl_u8(old));
+    }
+
     if (!read_self(&s)) {
         fail_msg(L"Half-Life", L"Half-Life.exe is damaged (no game data found at its end).\n\n%ls", s.self);
         return EXIT_SELF;
     }
-    hl_log("exe: %s (%s), %llu bytes, game data at %llu (%llu bytes)", s.tr.version, s.tr.label,
-           (unsigned long long)s.exe_size, (unsigned long long)s.tr.bin_off, (unsigned long long)s.tr.bin_size);
+    hl_log("exe: mod %s (%s), %llu bytes; stub %llu, mod %llu, bin %llu (%s)", s.tr.mod_version, s.tr.mod_name,
+           (unsigned long long)s.exe_size, (unsigned long long)s.tr.mod_off, (unsigned long long)s.tr.mod_size,
+           (unsigned long long)s.tr.bin_size, s.tr.label);
     if (!open_bin(&s, &b)) return EXIT_BAD_BIN;
+
+    /* welk mod-deel: het ingebakken deel of een nieuwere uit cache\update\ */
+    cur_version = s.tr.mod_version;
+    have_pending = load_pending(mygames, &pend);
+    if (have_pending) {
+        hl_semver a, c;
+        if (hl_semver_parse(pend.version, &a) && hl_semver_parse(s.tr.mod_version, &c) && hl_semver_compare(&a, &c) > 0) {
+            cur_version = pend.version;
+            hl_log("update: using the mod %s kept in %s (exe folder was read-only)", pend.version, hl_u8(pend.path));
+        } else {
+            have_pending = 0;
+        }
+    }
+
+    if (no_update || updated || dry_run) {
+        hl_log("update: skipped (%s)", updated ? "just updated" : dry_run ? "dry run" : "--no-update / HLMOD_NO_UPDATE");
+    } else if (fetch_update(cur_version, &rel)) {
+        if (replace_self(&s, &rel)) {
+            wchar_t re[8192];
+            re[0] = 0;
+            append_arg(re, 8192, s.self);
+            append_arg(re, 8192, L"--updated");
+            if (pass[0]) { wcscat(re, L" "); wcscat(re, pass); }
+            hl_log("update: restarting into the updated exe");
+            hl_log_close();
+            if (!run_wait(re, NULL, 0, &code)) return EXIT_SELF;
+            return (int)code;
+        }
+        if (keep_pending(mygames, &rel, s.tr.mod_version, &pend)) {
+            have_pending = 1;
+            cur_version = pend.version;
+        } else {
+            hl_log("update: could not keep the new mod in the cache either; starting with %s", cur_version);
+        }
+        free(rel.zip);
+        free(rel.stub);
+    }
+
+    if (have_pending) {
+        zip = read_bin_file(pend.path, &zip_len);
+        if (zip) strcpy(zip_sha, pend.sha);
+        else hl_log("update: cannot read %s; using the mod part of the exe", hl_u8(pend.path));
+    }
+    if (!zip) {
+        zip = read_self_part(&s, s.tr.mod_off, s.tr.mod_size);
+        zip_len = (size_t)s.tr.mod_size;
+        strcpy(zip_sha, s.tr.mod_sha);
+        if (!zip) { fail_msg(L"Half-Life", L"Cannot read the mod part of %ls", s.self); return EXIT_SELF; }
+    }
+
     if (!ensure_game(&b, mygames, vdir)) return EXIT_UNPACK;
     CloseHandle(b.f);
+    if (!ensure_mod(zip, zip_len, zip_sha, mygames, vdir)) return EXIT_UNPACK;
+    free(zip);
 
     cmd[0] = 0;
     {
@@ -501,6 +850,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         _snwprintf(exe, MAX_PATH, L"%ls\\hl.exe", vdir);
         append_arg(cmd, 8192, exe);
     }
+    append_arg(cmd, 8192, L"-game");
+    append_arg(cmd, 8192, L"hlmod");
     append_arg(cmd, 8192, L"-nomaster");
     append_arg(cmd, 8192, L"-insecure");
     if (pass[0]) { wcscat(cmd, L" "); wcscat(cmd, pass); }
@@ -508,11 +859,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     hl_log_close();
     if (dry_run) return 0;
     if (!run_wait(cmd, vdir, 0, &code)) {
-        hl_log_open(mygames, L"classic", 0);
+        hl_log_open(mygames, L"stub", 0);
         fail_msg(L"Half-Life", L"Could not start Half-Life:\n%ls", cmd);
         return EXIT_SELF;
     }
-    hl_log_open(mygames, L"classic", 0);
+    hl_log_open(mygames, L"stub", 0);
     hl_log("Half-Life exited with code %lu", code);
     hl_log_close();
     return (int)code;
