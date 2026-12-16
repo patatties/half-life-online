@@ -492,6 +492,13 @@ int hl_vfs_map(const wchar_t *full, const hl_vfs_cfg *cfg, int write,
         }
     }
     if (write) return 0; /* caller: a write below the HL dir that could not be mapped is refused */
+    /* vanilla search dirs the mod doesn't ship (maps, sound): point at valve/, also for
+     * directory scans (FindFirstFile("hlmod\maps\*.bsp")) so the Create Server game list
+     * and map list show the real maps. */
+    if (cfg->hldir && (r = component_prefix(rest, L"hlmod")) != NULL && *r &&
+        (component_prefix(r, L"maps") != NULL || component_prefix(r, L"sound") != NULL)) {
+        if (join(out, out_cap, cfg->hldir, L"\valve\\", r)) return 1;
+    }
     if ((r = component_prefix(rest, L"hlmod")) != NULL && cfg->modroot && *cfg->modroot)
         return join(out, out_cap, cfg->modroot, L"\\hlmod", r);
     return 0;
