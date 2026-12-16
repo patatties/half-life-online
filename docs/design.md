@@ -35,3 +35,20 @@
 
 MIT. Geen Valve-bestanden in de repo: `game/hlmod/liblist.gam` is eigen tekst, de rest van de
 game zit in de lokale repack.
+
+## Fase 5 — multiplayer
+
+- **LAN (werkt, 0.4.0):** de engine heeft eigen listen servers en een LAN-browser. De stub
+  geeft `-nomaster -insecure` mee; hosten kan met `-- +map <map> +maxplayers N` en joinen met
+  `-- +connect <ip:port>` (of via het menu: Find Servers / Create Server). Getest met twee
+  instanties op een pc (`--test --profile host` en `--test --profile client`):
+  host `BUILD 3266 SERVER (0 CRC)` en client `Connection accepted by 127.0.0.1:27015`.
+  De server-dll (`hl.dll`) wordt niet door de engine uit `valve\dlls` gevonden; de stub zet
+  `valve\dlls\hl.dll` eenmalig als kopie in `hlmod\dlls\hl.dll` (buiten de repo).
+- **Steam Spacewar (AppID 480): nog niet gebouwd.** Plan: `steam_api.dll` (x86, uit de
+  Steamworks SDK in `_tools`) in de mod-zip; een helper in de hook initialiseert Steamworks
+  met 480 (`steam_appid.txt` in de werkmap), maakt/zoekt lobbies met metadata
+  `game=half-life`, `proto=47.x`, `addr=<ip:port>` en speelt die door aan de stub, die met
+  `+connect` start. NAT-traversal via SteamNetworkingSockets (relay): een UDP-tunnel
+  localhost <-> Steam P2P aan beide kanten, zodat de engine niets van Steam hoeft te weten.
+  Steam is nooit nodig om te starten of te spelen. Te testen met twee Steam-accounts.

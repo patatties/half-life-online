@@ -792,6 +792,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     int win_over = 0, xw = 0, xh = 0, quit_after = -1, mute = 0, nocap = 0;
     int cmode = 1, cw = 1280, ch = 720;
     char label[64];
+    wchar_t profile[32];
+    profile[0] = 0;
     selfinfo s;
     binfile b;
     pending_mod pend;
@@ -815,6 +817,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         if (!wcscmp(argv[i], L"--width") && i + 1 < argc) { xw = _wtoi(argv[++i]); continue; }
         if (!wcscmp(argv[i], L"--height") && i + 1 < argc) { xh = _wtoi(argv[++i]); continue; }
         if (!wcscmp(argv[i], L"--quit-after") && i + 1 < argc) { quit_after = _wtoi(argv[++i]); continue; }
+        if (!wcscmp(argv[i], L"--profile") && i + 1 < argc) {
+            const wchar_t *c;
+            int okp = wcslen(argv[i + 1]) < 31;
+            for (c = argv[i + 1]; okp && *c; c++) okp = iswalnum(*c) != 0;
+            if (okp) wcscpy(profile, argv[i + 1]);
+            i++;
+            continue;
+        }
         if (!wcscmp(argv[i], L"--no-update")) { no_update = 1; continue; }
         if (!wcscmp(argv[i], L"--dry-run")) { dry_run = 1; continue; }
         if (!wcscmp(argv[i], L"--")) {
@@ -828,6 +838,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     if (!hl_mygames_dir(mygames, g_test)) {
         if (!g_test) MessageBoxW(NULL, L"Cannot find the Documents folder.", L"Half-Life", MB_OK | MB_ICONERROR);
         return EXIT_SELF;
+    }
+    if (profile[0]) {
+        wchar_t d[MAX_PATH];
+        static const wchar_t *sub[] = { L"config", L"saves", L"logs", L"cache" };
+        size_t k;
+        wcscat(mygames, L"-");
+        wcscat(mygames, profile);
+        CreateDirectoryW(mygames, NULL);
+        for (k = 0; k < 4; k++) { _snwprintf(d, MAX_PATH, L"%ls/%ls", mygames, sub[k]); CreateDirectoryW(d, NULL); }
     }
     hl_log_open(mygames, L"stub", 0);
     memset(&s, 0, sizeof s);
@@ -902,6 +921,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     CloseHandle(b.f);
     if (!ensure_mod(zip, zip_len, zip_sha, mygames, vdir)) return EXIT_UNPACK;
     free(zip);
+    {
+        wchar_t s1[MAX_PATH], s2[MAX_PATH], dd[MAX_PATH];
+        _snwprintf(s1, MAX_PATH, L"%ls/valve/dlls/hl.dll", vdir);
+        _snwprintf(s2, MAX_PATH, L"%ls/hlmod/dlls/hl.dll", vdir);
+        if (!file_exists(s2) && file_exists(s1)) {
+            _snwprintf(dd, MAX_PATH, L"%ls/hlmod/dlls", vdir);
+            hl_mkdirs(dd);
+            if (CopyFileW(s1, s2, FALSE)) hl_log("mod: valve game dll linked into hlmod/dlls/hl.dll");
+            else hl_log("mod: could not copy hl.dll (%lu)", GetLastError());
+        }
+    }
 
     cmd[0] = 0;
     {
@@ -960,6 +990,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     SetEnvironmentVariableW(L"HLMOD_TEST", g_test ? L"1" : L"0");
     SetEnvironmentVariableW(L"HLMOD_NO_INPUT_CAPTURE", nocap ? L"1" : L"0");
     SetEnvironmentVariableW(L"HLMOD_MUTE", mute ? L"1" : L"0");
+    SetEnvironmentVariableW(L"HLMOD_TEST_INSTANCE", profile[0] ? profile : L"");
     {
         wchar_t src[MAX_PATH], dir[MAX_PATH];
         size_t ml = 0;
