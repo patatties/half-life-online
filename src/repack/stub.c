@@ -724,7 +724,7 @@ static int inject_dll(HANDLE proc, const wchar_t *dll)
     return th && code != 0;
 }
 
-static int run_wait(wchar_t *cmd, const wchar_t *cwd, DWORD flags, const wchar_t *hookdll, DWORD *code)
+static int run_wait(wchar_t *cmd, const wchar_t *cwd, DWORD flags, const wchar_t *hookdll, DWORD *code, int timeout_ms)
 {
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -740,10 +740,32 @@ static int run_wait(wchar_t *cmd, const wchar_t *cwd, DWORD flags, const wchar_t
     }
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
-    WaitForSingleObject(pi.hProcess, INFINITE);
+    if (WaitForSingleObject(pi.hProcess, timeout_ms > 0 ? (DWORD)timeout_ms : INFINITE) == WAIT_TIMEOUT) {
+        hl_log("test: auto-quit after %d s", timeout_ms / 1000);
+        TerminateProcess(pi.hProcess, 0);
+        WaitForSingleObject(pi.hProcess, 5000);
+    }
     GetExitCodeProcess(pi.hProcess, code);
     CloseHandle(pi.hProcess);
     return 1;
+}
+
+static int cfg_int(const char *t, const char *key, int def)
+{
+    const char *p = strstr(t, key);
+    if (!p) return def;
+    p += strlen(key);
+    while (*p == ' ' || *p == '=' || *p == ':') p++;
+    return atoi(p);
+}
+
+static int cfg_is(const char *t, const char *key, const char *val)
+{
+    const char *p = strstr(t, key);
+    if (!p) return 0;
+    p += strlen(key);
+    while (*p == ' ' || *p == '=' || *p == ':') p++;
+    return _strnicmp(p, val, strlen(val)) == 0;
 }
 
 static unsigned char *read_bin_file(const wchar_t *path, size_t *len)
@@ -766,7 +788,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     int argc = 0, i, no_update = 0, updated = 0, dry_run = 0, have_pending;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     static wchar_t cmd[8192], pass[4096];
-    wchar_t mygames[MAX_PATH], vdir[MAX_PATH], old[MAX_PATH], env[8], hookpath[MAX_PATH];
+    wchar_t mygames[MAX_PATH], vdir[MAX_PATH], old[MAX_PATH], env[8], hookpath[MAX_PATH], cfgfile[MAX_PATH], menufile[MAX_PATH];
+    int win_over = 0, xw = 0, xh = 0, quit_after = -1, mute = 0, nocap = 0;
+    int cmode = 1, cw = 1280, ch = 720;
+    char label[64];
     selfinfo s;
     binfile b;
     pending_mod pend;
@@ -782,7 +807,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     pass[0] = 0;
     for (i = 1; i < argc; i++) {
         if (!wcscmp(argv[i], L"--repack-updated") || !wcscmp(argv[i], L"--updated")) { updated = 1; continue; }
-        if (!wcscmp(argv[i], L"--test")) { g_test = 1; append_arg(pass, 4096, argv[i]); continue; }
+        if (!wcscmp(argv[i], L"--test")) { g_test = 1; mute = 1; nocap = 1; continue; }
+        if (!wcscmp(argv[i], L"--mute")) { mute = 1; continue; }
+        if (!wcscmp(argv[i], L"--no-input-capture")) { nocap = 1; continue; }
+        if (!wcscmp(argv[i], L"--windowed")) { win_over = 1; continue; }
+        if (!wcscmp(argv[i], L"--fullscreen")) { win_over = 2; continue; }
+        if (!wcscmp(argv[i], L"--width") && i + 1 < argc) { xw = _wtoi(argv[++i]); continue; }
+        if (!wcscmp(argv[i], L"--height") && i + 1 < argc) { xh = _wtoi(argv[++i]); continue; }
+        if (!wcscmp(argv[i], L"--quit-after") && i + 1 < argc) { quit_after = _wtoi(argv[++i]); continue; }
         if (!wcscmp(argv[i], L"--no-update")) { no_update = 1; continue; }
         if (!wcscmp(argv[i], L"--dry-run")) { dry_run = 1; continue; }
         if (!wcscmp(argv[i], L"--")) {
@@ -841,7 +873,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             if (pass[0]) { wcscat(re, L" "); wcscat(re, pass); }
             hl_log("update: restarting into the updated exe");
             hl_log_close();
-            if (!run_wait(re, NULL, 0, NULL, &code)) return EXIT_SELF;
+            if (!run_wait(re, NULL, 0, NULL, &code, 0)) return EXIT_SELF;
             return (int)code;
         }
         if (keep_pending(mygames, &rel, s.tr.mod_version, &pend)) {
@@ -881,11 +913,77 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     append_arg(cmd, 8192, L"hlmod");
     append_arg(cmd, 8192, L"-nomaster");
     append_arg(cmd, 8192, L"-insecure");
+    {
+        wchar_t cdir[MAX_PATH];
+        char *ct;
+        _snwprintf(cdir, MAX_PATH, L"%ls/config", mygames);
+        hl_mkdirs(cdir);
+        _snwprintf(cfgfile, MAX_PATH, L"%ls/launcher.ini", cdir);
+        ct = read_small(cfgfile);
+        if (!ct) {
+            static const char def[] = "mode=windowed width=1280 height=720";
+            write_file(cfgfile, def, sizeof def - 1);
+            ct = read_small(cfgfile);
+            hl_log("config: wrote default %s", hl_u8(cfgfile));
+        }
+        if (ct) {
+            cmode = cfg_is(ct, "mode=", "fullscreen") ? 0 : 1;
+            cw = cfg_int(ct, "width=", 1280);
+            ch = cfg_int(ct, "height=", 720);
+            free(ct);
+        }
+        if (win_over) cmode = win_over == 1;
+        if (xw > 0) cw = xw;
+        if (xh > 0) ch = xh;
+        if (g_test) { cmode = 1; cw = 1280; ch = 720; }
+        if (cw < 320) cw = 320;
+        if (ch < 200) ch = 200;
+        if (cw > 7680) cw = 7680;
+        if (ch > 4320) ch = 4320;
+    }
+    if (cmode) append_arg(cmd, 8192, L"-windowed");
+    else append_arg(cmd, 8192, L"-fullscreen");
+    {
+        wchar_t nb[32];
+        _snwprintf(nb, 32, L"%d", cw);
+        append_arg(cmd, 8192, L"-width");
+        append_arg(cmd, 8192, nb);
+        _snwprintf(nb, 32, L"%d", ch);
+        append_arg(cmd, 8192, L"-height");
+        append_arg(cmd, 8192, nb);
+    }
+    if (g_test) { append_arg(cmd, 8192, L"-novid"); append_arg(cmd, 8192, L"-nojoy"); append_arg(cmd, 8192, L"-condebug"); }
     if (pass[0]) { wcscat(cmd, L" "); wcscat(cmd, pass); }
     SetEnvironmentVariableW(L"HLMOD_HL_DIR", vdir);
     SetEnvironmentVariableW(L"HLMOD_MOD_ROOT", vdir);
     SetEnvironmentVariableW(L"HLMOD_MYGAMES", mygames);
     SetEnvironmentVariableW(L"HLMOD_TEST", g_test ? L"1" : L"0");
+    SetEnvironmentVariableW(L"HLMOD_NO_INPUT_CAPTURE", nocap ? L"1" : L"0");
+    SetEnvironmentVariableW(L"HLMOD_MUTE", mute ? L"1" : L"0");
+    {
+        wchar_t src[MAX_PATH], dir[MAX_PATH];
+        size_t ml = 0;
+        unsigned char *m;
+        _snwprintf(src, MAX_PATH, L"%ls/valve/resource/GameMenu.res", vdir);
+        m = read_bin_file(src, &ml);
+        if (m && ml > 0 && ml < 60000) {
+            char *out;
+            snprintf(label, 64, "mod v%s", s.tr.mod_version);
+            m[ml] = 0;
+            out = hl_gamemenu_add_version((const char *)m, label);
+            if (out) {
+                _snwprintf(dir, MAX_PATH, L"%ls/cache/menu", mygames);
+                hl_mkdirs(dir);
+                _snwprintf(menufile, MAX_PATH, L"%ls/GameMenu.res", dir);
+                if (write_file(menufile, out, strlen(out))) {
+                    SetEnvironmentVariableW(L"HLMOD_MENU_FILE", menufile);
+                    hl_log("menu: version label %s in %s", label, hl_u8(menufile));
+                } else hl_log("menu: could not write %s", hl_u8(menufile));
+                free(out);
+            } else hl_log("menu: no usable GameMenu.res in %s", hl_u8(src));
+        } else hl_log("menu: %s not found; no version label", hl_u8(src));
+        free(m);
+    }
     hookpath[0] = 0;
     _snwprintf(hookpath, MAX_PATH, L"%ls\\hlmod\\hlmod_hook.dll", vdir);
     if (file_exists(hookpath)) hl_log("hook: %s", hl_u8(hookpath));
@@ -893,7 +991,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     hl_log("starting: %s (in %s)", hl_u8(cmd), hl_u8(vdir));
     hl_log_close();
     if (dry_run) return 0;
-    if (!run_wait(cmd, vdir, 0, hookpath, &code)) {
+    if (!run_wait(cmd, vdir, 0, hookpath, &code, g_test ? ((quit_after >= 0 ? quit_after : 300) * 1000) : 0)) {
         hl_log_open(mygames, L"stub", 0);
         fail_msg(L"Half-Life", L"Could not start Half-Life:\n%ls", cmd);
         return EXIT_SELF;

@@ -3,49 +3,52 @@
 Mod voor de non-Steam Half-Life (KingSOFT "Half-Life - Non Steam", 2006): engine 1.1.2.0,
 build 3266, protocol 47. Geen Steam nodig.
 
-**Status: fase 1 (0.1.0).** Eén eigen `Half-Life.exe` met de hele game erin (stub + hlrpk-bin +
-trailer, zie `src/repack/`). Bij de eerste start pakt hij uit naar
-`Documenten/My Games/Half-Life/cache/game/<id>/` (SHA-256 per bestand) en start daar
-`hl.exe -nomaster -insecure`; volgende starts hergebruiken de cache. Er komt niets naast de exe.
+**Status: fase 4 (0.3.0).** Eén `Half-Life.exe` met de hele game erin (stub + mod-zip +
+hlrpk-bin + trailer). Wat er werkt:
 
-## Waarom geen Steam
+- bij start: self-update via de GitHub-releases van deze repo (zip + stub, SHA-256 tegen
+  `checksums.txt`, in-place vervangen; alleen-lezen map -> `cache/update/`);
+- de vanilla wordt eenmalig uitgepakt naar `Documenten/My Games/Half-Life/cache/game/<id>/`
+  en de mod-zip erin (`hlmod\liblist.gam`, `autoexec.cfg`, `hlmod_hook.dll`), daarna start
+  `hl.exe -game hlmod -nomaster -insecure` (geen Steam);
+- opslaglaag (`hlmod_hook.dll`, in de proces geïnjecteerd): alle writes onder de game-map gaan
+  naar `My Games/Half-Life/{config,saves,logs,cache}` (o.a. `config.cfg`, `SAVE\*`, logs,
+  `platform\config`), het register `HKCU\Software\Valve\Half-Life` gaat naar
+  `config\registry.hiv` (met de ValveKey voor de CD-keycheck);
+- versielabel klein in het hoofdmenu (`mod v0.3.0`), via een aangepaste `GameMenu.res`;
+- venster: `config/launcher.ini` (`mode=windowed|fullscreen`, `width=`, `height=`), of
+  `--windowed/--fullscreen/--width N/--height N`;
+- testmodus: `--test` = windowed 1280x720, geluid uit, geen input-capture, geen venster/melding,
+  automatisch sluiten na 300 s (`--quit-after <s>`), eigen profiel `My Games/Half-Life-test`;
+  `--dry-run` logt alleen het commando, `--no-update` slaat de update-check over;
+- icoon + versie-info in de stub en de hook-DLL.
 
-Deze vanilla-build start los van Steam (`hl.exe -nomaster`, getest op Windows 11): geen
-Steam-client, geen account, geen AppID 70. De Steam-mod (v0.8.0, 2024-build, protocol 48) is
-vervangen en staat in de lokale archieven onder `_oud/half-life/`; die code is niet bruikbaar
-op deze engine.
+Nog te doen: LAN + internet via Steam Spacewar (AppID 480), migratie van oude saves/config,
+TwoFly-manifest + integratie, release-checklist.
 
 ## Onderdelen
 
 | Map | Wat |
 |---|---|
-| `src/repack/` | stub `Half-Life.exe` (`stub.c`), formaat (`classic_format.h`, `hlrpk.h/.c`), bouwtool `pack.c` |
+| `src/repack/` | stub `Half-Life.exe` (`stub.c`), formaat (`classic_format.h`, `hlrpk.h/.c`), tools `hlpack.c`/`hlrepack.c` |
+| `src/hook/` | `hlmod_hook.dll`: file-laag + registry-redirect (`vfs.c`), IAT/inline hooks (`iat.c`), injectie/DPI/testguards (`dllmain.c`) |
 | `src/core/` | gedeelde hulpcode (My Games-map, logging, SHA-256, semver, JSON, zip) |
-| `src/launcher/` | `updater.c`: http, mappen, zip uitpakken (basis voor de updater) |
-| `game/hlmod/` | de gamemap (`liblist.gam`, fallback naar `valve`) |
+| `src/launcher/` | `updater.c`: http, mappen, zip uitpakken |
+| `src/res/` | icoon, manifest, versie-info |
+| `game/hlmod/` | de gamemap (`liblist.gam`, `autoexec.cfg`) |
 | `twofly.json` | manifest voor TwoFly |
-| `tests/` | twofly.json-validatie |
 
 ## Bouwen
 
 Windows, PowerShell, llvm-mingw (i686). Standaard `..\..\_tools\llvm-mingw`, anders `$env:HLMOD_LLVM`.
 
 ```powershell
-.\build.ps1
+.\build.ps1            # dev-build
+.\build.ps1 -Release   # release-labels
 ```
 
 Uitvoer in `..\work\build\out\`: `half-life-online-<versie>.zip`, `half-life-repack-stub-<versie>.exe`,
 `checksums.txt`, `twofly.json`. Geen release, tag of upload.
-
-## Nog te doen
-
-- mod-deel in de exe (launcher + hook) en self-update via GitHub-releases (in-place)
-- opslag: config/saves/logs in `My Games/Half-Life/{config,saves,logs}` en het register
-  omleiden (nu schrijft de game binnen `cache/game/<id>/valve` en `HKCU/Software/Valve/Half-Life`)
-- versielabel in het hoofdmenu, launcher-opties, testmodus (AGENTS.md 8), icoon/versie-info
-- LAN, TwoFly-integratie
-
-Details: `docs/design.md`.
 
 ## Licentie
 

@@ -61,13 +61,22 @@ $common = @('-O2', '-Wall', '-Wextra', '-Wno-unused-parameter', '-D_WIN32_WINNT=
 $core = @("$root\src\core\hlmod_core.c", "$root\src\core\hlmod_common.c", "$root\src\core\hlmod_net.c")
 $sys  = @('-lbcrypt', '-lshell32', '-lole32', '-luuid', '-ladvapi32')
 
+$rc = Join-Path $llvm 'bin\i686-w64-mingw32-windres.exe'
+$objdir = Join-Path $build 'obj'
+New-Item -ItemType Directory -Force $objdir | Out-Null
+Push-Location $root
+try {
+    Run $rc @('-I', $gen, '-I', $root, '-DHLMOD_STUB', '-O', 'coff', 'src\res\hlmod.rc', (Join-Path $objdir 'stub.res.o'))
+    Run $rc @('-I', $gen, '-I', $root, '-DHLMOD_HOOK_DLL', '-O', 'coff', 'src\res\hlmod.rc', (Join-Path $objdir 'hook.res.o'))
+} finally { Pop-Location }
+
 $stub = Join-Path $build 'stub\Half-Life.exe'
 New-Item -ItemType Directory -Force (Split-Path $stub) | Out-Null
 Run $cc ($common + @('-municode', '-mwindows', '-static', '-s', '-o', $stub,
-    "$root\src\repack\stub.c", "$root\src\repack\hlrpk.c", "$root\src\launcher\updater.c") + $core +
+    "$root\src\repack\stub.c", "$root\src\repack\hlrpk.c", "$root\src\launcher\updater.c", (Join-Path $objdir 'stub.res.o')) + $core +
     @('-lcabinet', '-lwinhttp', '-lgdi32', '-luser32') + $sys)
 Run $cc ($common + @('-shared', '-static', '-s', '-o', (Join-Path $stage 'hlmod\hlmod_hook.dll'),
-    "$root\src\hook\dllmain.c", "$root\src\hook\vfs.c", "$root\src\hook\iat.c") + $core +
+    "$root\src\hook\dllmain.c", "$root\src\hook\vfs.c", "$root\src\hook\iat.c", (Join-Path $objdir 'hook.res.o')) + $core +
     @('-lpsapi', '-lgdi32', '-luser32') + $sys)
 Run $cc ($common + @('-static', '-s', '-o', (Join-Path $build 'hlpack.exe'),
     "$root\src\repack\hlpack.c", "$root\src\repack\hlrpk.c", "$root\src\core\hlmod_core.c") + $sys)

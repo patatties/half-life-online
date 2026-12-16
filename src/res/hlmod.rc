@@ -1,0 +1,50 @@
+#include <winver.h>
+#include "version.h"
+
+#if defined(HLMOD_HOOK_DLL)
+#define FDESC "Half-Life mod hook (hlmod_hook.dll)"
+#define FNAME "hlmod_hook.dll"
+#define PNAME "Half-Life mod (half-life-online)"
+#elif defined(HLMOD_STUB)
+#define FDESC "Half-Life"
+#define FNAME "Half-Life.exe"
+#define PNAME "Half-Life (repack, half-life-online)"
+1 ICON "src/res/hlmod.ico"
+1 24 "src/res/hlmod.manifest"
+#else
+#define FDESC "Half-Life mod launcher"
+#define FNAME "hlmod.exe"
+#define PNAME "Half-Life mod (half-life-online)"
+1 ICON "src/res/hlmod.ico"
+1 24 "src/res/hlmod.manifest"
+#endif
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION HLMOD_VER_MAJOR, HLMOD_VER_MINOR, HLMOD_VER_PATCH, 0
+ PRODUCTVERSION HLMOD_VER_MAJOR, HLMOD_VER_MINOR, HLMOD_VER_PATCH, 0
+ FILEOS VOS_NT_WINDOWS32
+#ifdef HLMOD_HOOK_DLL
+ FILETYPE VFT_DLL
+#else
+ FILETYPE VFT_APP
+#endif
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", FDESC
+      VALUE "FileVersion", HLMOD_VERSION_FULL
+      VALUE "ProductName", PNAME
+      VALUE "ProductVersion", HLMOD_VERSION_FULL
+      VALUE "OriginalFilename", FNAME
+      VALUE "InternalName", FNAME
+      VALUE "CompanyName", "half-life-online (unofficial mod, not affiliated with Valve)"
+      VALUE "LegalCopyright", "Mod code: MIT license. Half-Life: Valve Corporation."
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

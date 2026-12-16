@@ -44,6 +44,7 @@ static LSTATUS (WINAPI *o_RegOpenKeyA)(HKEY, LPCSTR, PHKEY);
 static LSTATUS (WINAPI *p_RegCreateKeyExA)(HKEY, LPCSTR, DWORD, LPSTR, DWORD, REGSAM, LPSECURITY_ATTRIBUTES, PHKEY, LPDWORD);
 static LSTATUS (WINAPI *p_RegOpenKeyExA)(HKEY, LPCSTR, DWORD, REGSAM, PHKEY);
 static LSTATUS (WINAPI *p_RegOpenKeyA)(HKEY, LPCSTR, PHKEY);
+static LSTATUS (WINAPI *p_RegSetValueExA)(HKEY, LPCSTR, DWORD, DWORD, const BYTE *, DWORD);
 
 /* Log the first rewrites (enough to see what the engine does) in test mode. */
 static void trace(const char *what, const char *from, const char *to)
@@ -524,6 +525,15 @@ static HKEY hive(void)
             g_hive[0] = 0; /* do not retry */
             g_hive_key = NULL;
         } else {
+            HKEY hk;
+            const char *vk = "5RP2E-EPH3K-BR3LG-KMGTE-FN8PY";
+            if (p_RegCreateKeyExA && p_RegSetValueExA &&
+                p_RegCreateKeyExA(g_hive_key, "Software\\Valve\\Half-Life\\Settings", 0, NULL, 0,
+                                  KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
+                if (p_RegSetValueExA(hk, "ValveKey", 0, REG_SZ, (const BYTE *)vk, (DWORD)strlen(vk) + 1) == ERROR_SUCCESS)
+                    hl_log("reg: ValveKey seeded in the profile hive");
+                RegCloseKey(hk);
+            }
             hl_log("reg: HKCU\\Software\\Valve\\Half-Life -> %s", hl_u8(g_hive));
         }
     }
@@ -566,6 +576,7 @@ int hl_vfs_inline_reg(void)
     n += hl_inline_hook5((void *)GetProcAddress(adv, "RegOpenKeyA"), (void *)my_RegOpenKeyA, (void **)&p_RegOpenKeyA);
     n += hl_inline_hook5((void *)GetProcAddress(adv, "RegOpenKeyExA"), (void *)my_RegOpenKeyExA, (void **)&p_RegOpenKeyExA);
     n += hl_inline_hook5((void *)GetProcAddress(adv, "RegCreateKeyExA"), (void *)my_RegCreateKeyExA, (void **)&p_RegCreateKeyExA);
+    p_RegSetValueExA = (void *)GetProcAddress(adv, "RegSetValueExA");
     hl_log("reg: inline hooks %d (RegOpenKeyA/ExA, RegCreateKeyExA)", n);
     return n;
 }
