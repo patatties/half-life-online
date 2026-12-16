@@ -284,7 +284,11 @@ static DWORD WINAPI borderless_thread(LPVOID arg)
     if (!g_own_hwnd) { hl_log("borderless: no window found"); return 0; }
     {
         int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
-        LONG_PTR st = GetWindowLongPtrW(g_own_hwnd, GWL_STYLE);
+        wchar_t wb[32];
+        LONG_PTR st;
+        if (GetEnvironmentVariableW(L"HLMOD_SCR_W", wb, 32) > 0 && _wtoi(wb) > 0) sw = _wtoi(wb);
+        if (GetEnvironmentVariableW(L"HLMOD_SCR_H", wb, 32) > 0 && _wtoi(wb) > 0) sh = _wtoi(wb);
+        st = GetWindowLongPtrW(g_own_hwnd, GWL_STYLE);
         st &= ~(LONG_PTR)(WS_OVERLAPPEDWINDOW | WS_POPUPWINDOW);
         st |= WS_POPUP | WS_VISIBLE;
         SetWindowLongPtrW(g_own_hwnd, GWL_STYLE, st);

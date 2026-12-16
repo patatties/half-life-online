@@ -952,7 +952,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         _snwprintf(cfgfile, MAX_PATH, L"%ls/launcher.ini", cdir);
         ct = read_small(cfgfile);
         if (!ct) {
-            static const char def[] = "mode=windowed width=1280 height=720 fps_max=0";
+            static const char def[] = "mode=windowed width=0 height=0 fps_max=0";
             write_file(cfgfile, def, sizeof def - 1);
             ct = read_small(cfgfile);
             hl_log("config: wrote default %s", hl_u8(cfgfile));
@@ -968,11 +968,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         if (xw > 0) cw = xw;
         if (xh > 0) ch = xh;
         if (g_test) { cmode = 1; cw = 1280; ch = 720; }
+        if (cw <= 0) cw = cmode == 2 ? GetSystemMetrics(SM_CXSCREEN) : 1280;
+        if (ch <= 0) ch = cmode == 2 ? GetSystemMetrics(SM_CYSCREEN) : 720;
         if (cw < 320) cw = 320;
         if (ch < 200) ch = 200;
         if (cw > 7680) cw = 7680;
         if (ch > 4320) ch = 4320;
-        if (cmode == 2) { cw = GetSystemMetrics(SM_CXSCREEN); ch = GetSystemMetrics(SM_CYSCREEN); }
     }
     if (fpm > 0) {
         wchar_t nb[32];
