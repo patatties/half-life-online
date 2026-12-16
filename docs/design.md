@@ -29,7 +29,7 @@
    of vermijden.
 4. Versielabel in het hoofdmenu, launcher-opties (venster/resolutie, -nomaster), testmodus
    volgens AGENTS.md 8 (windowed, mute, no-input-capture).
-5. LAN, icoon/versie-info, TwoFly-integratie (twofly.json, issue for:twofly).
+5. Multiplayer: LAN altijd (ook zonder Steam); internet via Steam Spacewar (AppID 480, lobby-metadata game=half-life + proto=47.x, filter in de lobby-browser). Steam is nooit nodig om te starten of te spelen. Verder icoon/versie-info, TwoFly-integratie (twofly.json, issue for:twofly).
 
 ## Licensing
 

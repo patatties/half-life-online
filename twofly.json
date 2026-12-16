@@ -15,5 +15,5 @@
   "entry": "launcher/hlmod.exe",
   "update": { "provider": "github-releases", "repo": "patatties/half-life-online" },
   "save_dir": "%DOCUMENTS%\\My Games\\Half-Life",
-  "multiplayer": { "lan": true, "steam": false }
+  "multiplayer": { "lan": true, "steam": true, "steam_app_id": 480 }
 }
