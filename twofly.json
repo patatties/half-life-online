@@ -2,7 +2,7 @@
   "id": "half-life",
   "title": "Half-Life",
   "type": "mod",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "requires_vanilla": {
     "files": ["hl.exe", "hw.dll", "FileSystem_Stdio.dll", "valve/liblist.gam"],
     "sha256": {
@@ -12,8 +12,22 @@
       "valve/liblist.gam": "47ad235b0b05dbcefb69b56aaca9dc7b0ffba56f21b919d249c17ed05ca31827"
     }
   },
-  "entry": "launcher/hlmod.exe",
+  "entry": "hlmod/hlmod_hook.dll",
   "update": { "provider": "github-releases", "repo": "patatties/half-life-online" },
   "save_dir": "%DOCUMENTS%\\My Games\\Half-Life",
-  "multiplayer": { "lan": true, "steam": true, "steam_app_id": 480 }
+  "multiplayer": { "lan": true, "steam": false },
+  "extensions": {
+    "schema": 1,
+    "note": "Non-Steam mod (2005-build, build 3266, protocol 47). The game is delivered as one Half-Life.exe (repack); there is no separate launcher. Steam is not used.",
+    "launch": { "args": [], "args_test": ["--test", "--windowed", "--mute", "--no-input-capture"] },
+    "requires": { "steam_running": false },
+    "vanilla": { "label": "nonsteam-3266", "build": 3266, "protocol": 47 },
+    "multiplayer": { "gamedir": "hlmod", "vac": false, "joins_vanilla_servers": true, "dedicated_server": false },
+    "state": { "writes_next_to_exe": false, "touches_vanilla": false, "touches_registry": false,
+               "dirs": { "config": "config", "saves": "saves", "logs": "logs", "cache": "cache" },
+               "test_dir": "Half-Life-test" },
+    "update": { "self_updating": true,
+                "release_assets": ["half-life-online-<v>.zip", "half-life-repack-stub-<v>.exe", "checksums.txt", "twofly.json"] },
+    "repack_only": true
+  }
 }
