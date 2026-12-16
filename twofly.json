@@ -1,0 +1,19 @@
+{
+  "id": "half-life",
+  "title": "Half-Life",
+  "type": "mod",
+  "version": "0.1.0",
+  "requires_vanilla": {
+    "files": ["hl.exe", "hw.dll", "FileSystem_Stdio.dll", "valve/liblist.gam"],
+    "sha256": {
+      "hl.exe": "6c0a5c065538e824cffa8cf628293ad370c3d973d7a8e9803f88cb42b2cbcef4",
+      "hw.dll": "e3faf0b5f1f694b02208ee905148d7febcde9eb8ea093c1251ce6a3dda1bb65e",
+      "FileSystem_Stdio.dll": "e8e9c75a3b7a3d7d7b6b41e44f32c2841e8e40dd97b522707f9dc727eb86a13d",
+      "valve/liblist.gam": "47ad235b0b05dbcefb69b56aaca9dc7b0ffba56f21b919d249c17ed05ca31827"
+    }
+  },
+  "entry": "launcher/hlmod.exe",
+  "update": { "provider": "github-releases", "repo": "patatties/half-life-online" },
+  "save_dir": "%DOCUMENTS%\\My Games\\Half-Life",
+  "multiplayer": { "lan": true, "steam": false }
+}

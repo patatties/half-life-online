@@ -1,0 +1,16 @@
+// Half-Life mod layer (own file, not a copy of Valve's liblist.gam).
+// Everything not present in this gamedir is served from "valve".
+// Keys follow valve\liblist.gam of the Steam build (AppID 70, buildid 15961492),
+// except secure "0": the mod hosts no VAC-secured servers (see docs/design.md).
+game "Half-Life (mod)"
+startmap "c0a0"
+trainmap "t0a0"
+mpentity "info_player_deathmatch"
+gamedll "dlls\hl.dll"
+gamedll_linux "dlls/hl.so"
+gamedll_osx "dlls/hl.dylib"
+secure "0"
+type "singleplayer_only"
+animated_title "1"
+hd_background "1"
+fallback_dir "valve"
