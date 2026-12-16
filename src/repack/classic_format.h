@@ -109,7 +109,7 @@ static int hlcp_trailer_read(const uint8_t in[HLCP_TRAILER_SIZE], uint64_t exe_s
     if (!hlcp_getstr(in + 48, 65, t->mod_sha, sizeof t->mod_sha) || !hlcp_hex64(t->mod_sha)) return 0;
     if (!hlcp_getstr(in + 113, 48, t->mod_version, sizeof t->mod_version) || !t->mod_version[0]) return 0;
     if (!hlcp_getstr(in + 161, 128, t->mod_name, sizeof t->mod_name) ||
-        !t->mod_name[0] || strpbrk(t->mod_name, "\/:") != NULL) return 0;
+        !t->mod_name[0] || strpbrk(t->mod_name, "\\/:") != NULL) return 0;
     if (!hlcp_getstr(in + 289, 65, t->content_id, sizeof t->content_id) || !hlcp_hex64(t->content_id)) return 0;
     if (!hlcp_getstr(in + 354, 64, t->label, sizeof t->label) || !t->label[0]) return 0;
     if (!hlcp_getstr(in + 418, 48, t->version, sizeof t->version) || !t->version[0]) return 0;

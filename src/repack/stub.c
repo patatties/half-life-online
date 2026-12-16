@@ -702,16 +702,43 @@ static int keep_pending(const wchar_t *mygames, const new_release *r, const char
 
 /* ----------------------------------------------------------- running --- */
 
-static int run_wait(wchar_t *cmd, const wchar_t *cwd, DWORD flags, DWORD *code)
+static int inject_dll(HANDLE proc, const wchar_t *dll)
+{
+    SIZE_T n = (wcslen(dll) + 1) * sizeof(wchar_t);
+    void *mem = VirtualAllocEx(proc, NULL, n, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    HMODULE k32;
+    FARPROC ll;
+    HANDLE th = NULL;
+    DWORD code = 0;
+    if (!mem) return 0;
+    if (!WriteProcessMemory(proc, mem, dll, n, NULL)) { VirtualFreeEx(proc, mem, 0, MEM_RELEASE); return 0; }
+    k32 = GetModuleHandleW(L"kernel32.dll");
+    ll = GetProcAddress(k32, "LoadLibraryW");
+    th = CreateRemoteThread(proc, NULL, 0, (LPTHREAD_START_ROUTINE)ll, mem, 0, NULL);
+    if (th) {
+        WaitForSingleObject(th, 10000);
+        GetExitCodeThread(th, &code);
+        CloseHandle(th);
+    }
+    VirtualFreeEx(proc, mem, 0, MEM_RELEASE);
+    return th && code != 0;
+}
+
+static int run_wait(wchar_t *cmd, const wchar_t *cwd, DWORD flags, const wchar_t *hookdll, DWORD *code)
 {
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     memset(&si, 0, sizeof si);
     si.cb = sizeof si;
-    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, flags, NULL, cwd, &si, &pi)) {
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, flags | CREATE_SUSPENDED, NULL, cwd, &si, &pi)) {
         hl_log("CreateProcess failed (%lu): %s", GetLastError(), hl_u8(cmd));
         return 0;
     }
+    if (hookdll && *hookdll) {
+        if (!inject_dll(pi.hProcess, hookdll))
+            hl_log("WARNING: could not inject the hook DLL (%lu); the game runs without the file/registry layer", GetLastError());
+    }
+    ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     WaitForSingleObject(pi.hProcess, INFINITE);
     GetExitCodeProcess(pi.hProcess, code);
@@ -739,7 +766,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     int argc = 0, i, no_update = 0, updated = 0, dry_run = 0, have_pending;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     static wchar_t cmd[8192], pass[4096];
-    wchar_t mygames[MAX_PATH], vdir[MAX_PATH], old[MAX_PATH], env[8];
+    wchar_t mygames[MAX_PATH], vdir[MAX_PATH], old[MAX_PATH], env[8], hookpath[MAX_PATH];
     selfinfo s;
     binfile b;
     pending_mod pend;
@@ -814,7 +841,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             if (pass[0]) { wcscat(re, L" "); wcscat(re, pass); }
             hl_log("update: restarting into the updated exe");
             hl_log_close();
-            if (!run_wait(re, NULL, 0, &code)) return EXIT_SELF;
+            if (!run_wait(re, NULL, 0, NULL, &code)) return EXIT_SELF;
             return (int)code;
         }
         if (keep_pending(mygames, &rel, s.tr.mod_version, &pend)) {
@@ -855,10 +882,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     append_arg(cmd, 8192, L"-nomaster");
     append_arg(cmd, 8192, L"-insecure");
     if (pass[0]) { wcscat(cmd, L" "); wcscat(cmd, pass); }
+    SetEnvironmentVariableW(L"HLMOD_HL_DIR", vdir);
+    SetEnvironmentVariableW(L"HLMOD_MOD_ROOT", vdir);
+    SetEnvironmentVariableW(L"HLMOD_MYGAMES", mygames);
+    SetEnvironmentVariableW(L"HLMOD_TEST", g_test ? L"1" : L"0");
+    hookpath[0] = 0;
+    _snwprintf(hookpath, MAX_PATH, L"%ls\\hlmod\\hlmod_hook.dll", vdir);
+    if (file_exists(hookpath)) hl_log("hook: %s", hl_u8(hookpath));
+    else { hl_log("hook: %s not found; no file/registry layer this run", hl_u8(hookpath)); hookpath[0] = 0; }
     hl_log("starting: %s (in %s)", hl_u8(cmd), hl_u8(vdir));
     hl_log_close();
     if (dry_run) return 0;
-    if (!run_wait(cmd, vdir, 0, &code)) {
+    if (!run_wait(cmd, vdir, 0, hookpath, &code)) {
         hl_log_open(mygames, L"stub", 0);
         fail_msg(L"Half-Life", L"Could not start Half-Life:\n%ls", cmd);
         return EXIT_SELF;

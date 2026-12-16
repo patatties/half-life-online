@@ -66,6 +66,9 @@ New-Item -ItemType Directory -Force (Split-Path $stub) | Out-Null
 Run $cc ($common + @('-municode', '-mwindows', '-static', '-s', '-o', $stub,
     "$root\src\repack\stub.c", "$root\src\repack\hlrpk.c", "$root\src\launcher\updater.c") + $core +
     @('-lcabinet', '-lwinhttp', '-lgdi32', '-luser32') + $sys)
+Run $cc ($common + @('-shared', '-static', '-s', '-o', (Join-Path $stage 'hlmod\hlmod_hook.dll'),
+    "$root\src\hook\dllmain.c", "$root\src\hook\vfs.c", "$root\src\hook\iat.c") + $core +
+    @('-lpsapi', '-lgdi32', '-luser32') + $sys)
 Run $cc ($common + @('-static', '-s', '-o', (Join-Path $build 'hlpack.exe'),
     "$root\src\repack\hlpack.c", "$root\src\repack\hlrpk.c", "$root\src\core\hlmod_core.c") + $sys)
 Run $cc ($common + @('-static', '-s', '-o', (Join-Path $build 'hlrepack.exe'),
