@@ -253,6 +253,47 @@ static int hook_loader(HMODULE m)
     return n;
 }
 
+/* Borderless (launcher.ini mode=borderless, HLMOD_BORDERLESS=1): after the engine
+ * has made its window, drop the frame and put it on the desktop size. */
+static HWND g_own_hwnd;
+
+static BOOL CALLBACK find_own_proc(HWND h, LPARAM l)
+{
+    DWORD pid = 0;
+    (void)l;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid == GetCurrentProcessId() && IsWindowVisible(h) && GetWindow(h, GW_OWNER) == NULL) {
+        g_own_hwnd = h;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static DWORD WINAPI borderless_thread(LPVOID arg)
+{
+    wchar_t flag[8];
+    int i;
+    (void)arg;
+    if (GetEnvironmentVariableW(L"HLMOD_BORDERLESS", flag, 8) == 0 || flag[0] != L'1') return 0;
+    for (i = 0; i < 300; i++) {
+        g_own_hwnd = NULL;
+        EnumWindows(find_own_proc, 0);
+        if (g_own_hwnd) break;
+        Sleep(100);
+    }
+    if (!g_own_hwnd) { hl_log("borderless: no window found"); return 0; }
+    {
+        int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+        LONG_PTR st = GetWindowLongPtrW(g_own_hwnd, GWL_STYLE);
+        st &= ~(LONG_PTR)(WS_OVERLAPPEDWINDOW | WS_POPUPWINDOW);
+        st |= WS_POPUP | WS_VISIBLE;
+        SetWindowLongPtrW(g_own_hwnd, GWL_STYLE, st);
+        SetWindowPos(g_own_hwnd, HWND_TOP, 0, 0, sw, sh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        hl_log("borderless: window at 0,0 %dx%d", sw, sh);
+    }
+    return 0;
+}
+
 static DWORD WINAPI scan_thread(LPVOID arg)
 {
     (void)arg;
@@ -329,6 +370,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         LeaveCriticalSection(&g_mod_cs);
 
         t = CreateThread(NULL, 0, scan_thread, NULL, 0, NULL);
+        if (t) CloseHandle(t);
+        t = CreateThread(NULL, 0, borderless_thread, NULL, 0, NULL);
         if (t) CloseHandle(t);
     }
     return TRUE;

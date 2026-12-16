@@ -16,7 +16,7 @@ hlrpk-bin + trailer). Wat er werkt:
   `platform\config`), het register `HKCU\Software\Valve\Half-Life` gaat naar
   `config\registry.hiv` (met de ValveKey voor de CD-keycheck);
 - versielabel klein in het hoofdmenu (`mod v0.3.0`), via een aangepaste `GameMenu.res`;
-- venster: `config/launcher.ini` (`mode=windowed|fullscreen`, `width=`, `height=`), of
+- venster: `config/launcher.ini` (`mode=windowed|fullscreen|borderless`, `width=`, `height=`, `fps_max=`; ook 21:9/ultrawide zoals 3440x1440), of
   `--windowed/--fullscreen/--width N/--height N`;
 - testmodus: `--test` = windowed 1280x720, geluid uit, geen input-capture, geen venster/melding,
   automatisch sluiten na 300 s (`--quit-after <s>`), eigen profiel `My Games/Half-Life-test`;

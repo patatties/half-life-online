@@ -790,7 +790,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     static wchar_t cmd[8192], pass[4096];
     wchar_t mygames[MAX_PATH], vdir[MAX_PATH], old[MAX_PATH], env[8], hookpath[MAX_PATH], cfgfile[MAX_PATH], menufile[MAX_PATH];
     int win_over = 0, xw = 0, xh = 0, quit_after = -1, mute = 0, nocap = 0;
-    int cmode = 1, cw = 1280, ch = 720;
+    int cmode = 1, cw = 1280, ch = 720, fpm = 0;
     char label[64];
     wchar_t profile[32];
     profile[0] = 0;
@@ -814,6 +814,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         if (!wcscmp(argv[i], L"--no-input-capture")) { nocap = 1; continue; }
         if (!wcscmp(argv[i], L"--windowed")) { win_over = 1; continue; }
         if (!wcscmp(argv[i], L"--fullscreen")) { win_over = 2; continue; }
+        if (!wcscmp(argv[i], L"--borderless")) { win_over = 3; continue; }
         if (!wcscmp(argv[i], L"--width") && i + 1 < argc) { xw = _wtoi(argv[++i]); continue; }
         if (!wcscmp(argv[i], L"--height") && i + 1 < argc) { xh = _wtoi(argv[++i]); continue; }
         if (!wcscmp(argv[i], L"--quit-after") && i + 1 < argc) { quit_after = _wtoi(argv[++i]); continue; }
@@ -951,18 +952,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         _snwprintf(cfgfile, MAX_PATH, L"%ls/launcher.ini", cdir);
         ct = read_small(cfgfile);
         if (!ct) {
-            static const char def[] = "mode=windowed width=1280 height=720";
+            static const char def[] = "mode=windowed width=1280 height=720 fps_max=0";
             write_file(cfgfile, def, sizeof def - 1);
             ct = read_small(cfgfile);
             hl_log("config: wrote default %s", hl_u8(cfgfile));
         }
         if (ct) {
-            cmode = cfg_is(ct, "mode=", "fullscreen") ? 0 : 1;
+            cmode = cfg_is(ct, "mode=", "fullscreen") ? 0 : (cfg_is(ct, "mode=", "borderless") ? 2 : 1);
             cw = cfg_int(ct, "width=", 1280);
             ch = cfg_int(ct, "height=", 720);
+            fpm = cfg_int(ct, "fps_max=", 0);
             free(ct);
         }
-        if (win_over) cmode = win_over == 1;
+        if (win_over) cmode = win_over == 2 ? 0 : (win_over == 3 ? 2 : 1);
         if (xw > 0) cw = xw;
         if (xh > 0) ch = xh;
         if (g_test) { cmode = 1; cw = 1280; ch = 720; }
@@ -970,6 +972,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         if (ch < 200) ch = 200;
         if (cw > 7680) cw = 7680;
         if (ch > 4320) ch = 4320;
+        if (cmode == 2) { cw = GetSystemMetrics(SM_CXSCREEN); ch = GetSystemMetrics(SM_CYSCREEN); }
+    }
+    if (fpm > 0) {
+        wchar_t nb[32];
+        if (fpm > 100) { append_arg(cmd, 8192, L"+developer"); append_arg(cmd, 8192, L"1"); }
+        _snwprintf(nb, 32, L"%d", fpm);
+        append_arg(cmd, 8192, L"+fps_max");
+        append_arg(cmd, 8192, nb);
     }
     if (cmode) append_arg(cmd, 8192, L"-windowed");
     else append_arg(cmd, 8192, L"-fullscreen");
@@ -991,6 +1001,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     SetEnvironmentVariableW(L"HLMOD_NO_INPUT_CAPTURE", nocap ? L"1" : L"0");
     SetEnvironmentVariableW(L"HLMOD_MUTE", mute ? L"1" : L"0");
     SetEnvironmentVariableW(L"HLMOD_TEST_INSTANCE", profile[0] ? profile : L"");
+    {
+        wchar_t nb[32];
+        _snwprintf(nb, 32, L"%d", cw);
+        SetEnvironmentVariableW(L"HLMOD_SCR_W", nb);
+        _snwprintf(nb, 32, L"%d", ch);
+        SetEnvironmentVariableW(L"HLMOD_SCR_H", nb);
+        SetEnvironmentVariableW(L"HLMOD_SCR_WIN", cmode == 0 ? L"0" : L"1");
+        SetEnvironmentVariableW(L"HLMOD_BORDERLESS", cmode == 2 ? L"1" : L"0");
+    }
     {
         wchar_t src[MAX_PATH], dir[MAX_PATH];
         size_t ml = 0;

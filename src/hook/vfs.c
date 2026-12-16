@@ -532,6 +532,25 @@ static HKEY hive(void)
                                   KEY_ALL_ACCESS, NULL, &hk, NULL) == ERROR_SUCCESS) {
                 if (p_RegSetValueExA(hk, "ValveKey", 0, REG_SZ, (const BYTE *)vk, (DWORD)strlen(vk) + 1) == ERROR_SUCCESS)
                     hl_log("reg: ValveKey seeded in the profile hive");
+                {
+                    wchar_t wb[32];
+                    DWORD dw;
+                    if (GetEnvironmentVariableW(L"HLMOD_SCR_W", wb, 32) > 0) {
+                        dw = (DWORD)_wtoi(wb);
+                        p_RegSetValueExA(hk, "ScreenWidth", 0, REG_DWORD, (const BYTE *)&dw, 4);
+                    }
+                    if (GetEnvironmentVariableW(L"HLMOD_SCR_H", wb, 32) > 0) {
+                        dw = (DWORD)_wtoi(wb);
+                        p_RegSetValueExA(hk, "ScreenHeight", 0, REG_DWORD, (const BYTE *)&dw, 4);
+                    }
+                    dw = 32;
+                    p_RegSetValueExA(hk, "ScreenBPP", 0, REG_DWORD, (const BYTE *)&dw, 4);
+                    if (GetEnvironmentVariableW(L"HLMOD_SCR_WIN", wb, 32) > 0) {
+                        dw = (DWORD)_wtoi(wb);
+                        p_RegSetValueExA(hk, "ScreenWindowed", 0, REG_DWORD, (const BYTE *)&dw, 4);
+                    }
+                    hl_log("reg: video settings seeded (ScreenWidth/ScreenHeight/ScreenBPP/ScreenWindowed)");
+                }
                 RegCloseKey(hk);
             }
             hl_log("reg: HKCU\\Software\\Valve\\Half-Life -> %s", hl_u8(g_hive));
