@@ -80,6 +80,9 @@ Write-Host "version: $full"
 # ---- compile ---------------------------------------------------------------
 $common = @('-O2', '-Wall', '-Wextra', '-Wno-unused-parameter', '-D_WIN32_WINNT=0x0A00', '-DUNICODE', '-D_UNICODE',
             "-I$gen", "-I$root\src\core", "-I$root\src\launcher", "-I$root\src\repack")
+# HLMOD_UPDATE_API (local test API override) is a dev-only hook; never compile
+# it into a -Release stub or hook DLL.
+if (-not $Release) { $common += '-DHLMOD_DEV_HOOKS' }
 $core = @("$root\src\core\hlmod_core.c", "$root\src\core\hlmod_common.c", "$root\src\core\hlmod_net.c")
 $sys  = @('-lbcrypt', '-lshell32', '-lole32', '-luuid', '-ladvapi32')
 

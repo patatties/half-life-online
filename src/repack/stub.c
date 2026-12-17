@@ -443,6 +443,37 @@ static int url_allowed(const char *url, const char *test_base)
     return strncmp(url, k_dl_prefix, strlen(k_dl_prefix)) == 0;
 }
 
+/* A downloaded stub replaces the running exe and is started next, so it must
+ * be a real PE image. MZ + a minimum size is not enough: check the DOS header
+ * pointer, the PE\0\0 signature, the COFF header and the optional header
+ * (magic + section table bounds). Anything else is rejected and the current
+ * stub is kept (the mod part still updates). */
+static int valid_stub_pe(const unsigned char *b, size_t n)
+{
+    uint32_t pe_off, opt_size;
+    uint16_t machine, sections, opt_magic;
+    if (!b || n < 0x40 || b[0] != 'M' || b[1] != 'Z') return 0;
+    pe_off = hlcp_get32(b + 0x3c);
+    if (pe_off < 0x40 || pe_off > n || n - pe_off < 24) return 0;
+    if (memcmp(b + pe_off, "PE\0\0", 4) != 0) return 0;
+    machine = (uint16_t)(b[pe_off + 4] | (b[pe_off + 5] << 8));
+    sections = (uint16_t)(b[pe_off + 6] | (b[pe_off + 7] << 8));
+    opt_size = (uint16_t)(b[pe_off + 20] | (b[pe_off + 21] << 8));
+    if (machine != 0x014c && machine != 0x8664) return 0; /* x86 / x64 */
+    if (sections == 0 || sections > 96 || opt_size < 0xE0) return 0;
+    if ((size_t)pe_off + 24 + opt_size > n) return 0;
+    if ((size_t)pe_off + 24 + opt_size + (size_t)sections * 40 > n) return 0;
+    opt_magic = (uint16_t)(b[pe_off + 24] | (b[pe_off + 25] << 8));
+    if (opt_magic == 0x010b) {
+        if (opt_size < 0xE0) return 0; /* PE32 */
+    } else if (opt_magic == 0x020b) {
+        if (opt_size < 0xF0) return 0; /* PE32+ */
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
 typedef struct {
     char version[48], name[128], sha[65];
     unsigned char *zip;
@@ -460,6 +491,7 @@ static int fetch_update(const char *cur_version, new_release *r)
     hl_semver cur, latest;
     int st;
     memset(r, 0, sizeof *r);
+#ifdef HLMOD_DEV_HOOKS
     if (GetEnvironmentVariableA("HLMOD_UPDATE_API", envbuf, sizeof envbuf) > 0 && envbuf[0]) {
         if (!strncmp(envbuf, "http://127.0.0.1:", 17) || !strncmp(envbuf, "http://localhost:", 17)) {
             test_base = envbuf;
@@ -468,6 +500,10 @@ static int fetch_update(const char *cur_version, new_release *r)
             hl_log("update: ignoring HLMOD_UPDATE_API (only http://127.0.0.1:/localhost: allowed)");
         }
     }
+#else
+    if (GetEnvironmentVariableA("HLMOD_UPDATE_API", envbuf, sizeof envbuf) > 0 && envbuf[0])
+        hl_log("update: ignoring HLMOD_UPDATE_API (test hook is dev-only; release build always uses GitHub)");
+#endif
     snprintf(api, sizeof api, "%s%s", test_base ? test_base : "https://api.github.com", k_repo_path);
     if (!hl_semver_parse(cur_version, &cur)) { hl_log("update: bad current version %s", cur_version); return 0; }
     st = hl_http_get(api, API_TIMEOUT_MS, 1, 1 << 20, &body, &blen);
@@ -512,17 +548,23 @@ static int fetch_update(const char *cur_version, new_release *r)
     }
     hl_log("update: SHA-256 ok for %s (%s)", rel.zip_name, got);
     if (rel.stub_url[0]) {
+        int bad = 0;
         if (!hl_checksums_find((const char *)sums, rel.stub_name, swant) ||
             hl_http_get(rel.stub_url, DL_TIMEOUT_MS, 0, MAX_STUB_BYTES, &r->stub, &r->stub_len) != 200 ||
-            !hl_sha256_hex(r->stub, r->stub_len, got) || strcmp(got, swant) != 0 ||
-            r->stub_len < 1024 || r->stub[0] != 'M' || r->stub[1] != 'Z') {
+            !hl_sha256_hex(r->stub, r->stub_len, got) || strcmp(got, swant) != 0) {
             hl_log("update: new stub %s missing from checksums.txt, not downloaded or bad hash - keeping the current stub",
                    rel.stub_name);
+            bad = 1;
+        } else if (!valid_stub_pe(r->stub, r->stub_len)) {
+            hl_log("update: new stub %s is not a valid PE file - keeping the current stub", rel.stub_name);
+            bad = 1;
+        } else {
+            hl_log("update: SHA-256 ok for %s", rel.stub_name);
+        }
+        if (bad) {
             free(r->stub);
             r->stub = NULL;
             r->stub_len = 0;
-        } else {
-            hl_log("update: SHA-256 ok for %s", rel.stub_name);
         }
     }
     free(sums);
@@ -787,7 +829,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     selfinfo s;
     pending_mod pend;
     new_release rel;
-    const char *cur_version;
+    char cur_version[48];
     unsigned char *zip = NULL;
     size_t zip_len = 0;
     char zip_sha[65];
@@ -853,12 +895,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 
     if (!load_self(&s, verify)) return EXIT_BAD_BIN;
 
-    cur_version = s.tr.mod_version;
+    strcpy(cur_version, s.tr.mod_version);
     have_pending = load_pending(mygames, &pend);
     if (have_pending) {
         hl_semver a, c;
         if (hl_semver_parse(pend.version, &a) && hl_semver_parse(s.tr.mod_version, &c) && hl_semver_compare(&a, &c) > 0) {
-            cur_version = pend.version;
+            strcpy(cur_version, pend.version);
             hl_log("update: using the mod %s kept in %s (exe folder was read-only)", pend.version, hl_u8(pend.path));
         } else {
             have_pending = 0;
@@ -886,7 +928,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         }
         if (keep_pending(mygames, &rel, s.tr.mod_version, &pend)) {
             have_pending = 1;
-            cur_version = pend.version;
+            strcpy(cur_version, pend.version);
         } else {
             hl_log("update: could not keep the new mod in the cache either; starting with %s", cur_version);
         }
@@ -1025,7 +1067,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             if (m && read_entry(&s, mi, 0, m, (DWORD)s.e[mi].size)) {
                 char *out;
                 wchar_t dir[MAX_PATH];
-                snprintf(label, 64, "mod v%s", s.tr.mod_version);
+                snprintf(label, 64, "mod v%s", cur_version);
                 m[s.e[mi].size] = 0;
                 out = hl_gamemenu_add_version((const char *)m, label);
                 if (out) {

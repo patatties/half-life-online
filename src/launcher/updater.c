@@ -272,7 +272,9 @@ hlu_result hl_update_run(const wchar_t *modroot, const wchar_t *mygames)
     hlu_result res = HLU_OFFLINE;
     int st;
 
-    /* Test override: only a local http server is accepted. */
+    /* Test override: only a local http server is accepted, and only in a dev
+     * build (build.ps1 without -Release); release builds always use GitHub. */
+#ifdef HLMOD_DEV_HOOKS
     if (GetEnvironmentVariableA("HLMOD_UPDATE_API", envbuf, sizeof envbuf) > 0 && envbuf[0]) {
         if (strncmp(envbuf, "http://127.0.0.1:", 17) == 0 || strncmp(envbuf, "http://localhost:", 17) == 0) {
             test_base = envbuf;
@@ -281,6 +283,10 @@ hlu_result hl_update_run(const wchar_t *modroot, const wchar_t *mygames)
             hl_log("update: ignoring HLMOD_UPDATE_API (only http://127.0.0.1:/localhost: allowed)");
         }
     }
+#else
+    if (GetEnvironmentVariableA("HLMOD_UPDATE_API", envbuf, sizeof envbuf) > 0 && envbuf[0])
+        hl_log("update: ignoring HLMOD_UPDATE_API (test hook is dev-only; release build always uses GitHub)");
+#endif
     snprintf(api, sizeof api, "%s%s", test_base ? test_base : "https://api.github.com", k_repo_path);
 
     if (!hl_semver_parse(HLMOD_VERSION, &cur)) { hl_log("update: bad built-in version"); return HLU_FAILED; }

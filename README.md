@@ -3,7 +3,7 @@
 Mod voor de non-Steam Half-Life (KingSOFT "Half-Life - Non Steam", 2006): engine 1.1.2.0,
 build 3266, protocol 47. Geen Steam nodig.
 
-**Status: fase 7 (0.7.1) — VFS-repack, geen uitpakken meer.** Eén `Half-Life.exe` met de hele
+**Status: fase 7 (0.7.4) — VFS-repack, geen uitpakken meer.** Eén `Half-Life.exe` met de hele
 game erin: stub + mod-zip + **ruwe vanilla-data** + index + trailer. Wat er werkt:
 
 - bij start: self-update via de GitHub-releases van deze repo (zip + stub, SHA-256 tegen
@@ -22,7 +22,8 @@ game erin: stub + mod-zip + **ruwe vanilla-data** + index + trailer. Wat er werk
 - opslaglaag: alle writes onder de game-map gaan naar `My Games\Half-Life/{config,saves,logs,cache}`
   (o.a. `config.cfg`, `SAVE\*`, logs, `platform\config`, qconsole), het register
   `HKCU\Software\Valve\Half-Life` gaat naar `config\registry.hiv` (met de ValveKey);
-- versielabel klein in het hoofdmenu (`mod v0.7.1`), via een aangepaste `GameMenu.res`;
+- versielabel klein in het hoofdmenu (`mod v0.7.4`, ook de effectieve versie als de mod uit de
+  alleen-lezen-cache draait), via een aangepaste `GameMenu.res`;
 - venster: `config/launcher.ini` (`mode=windowed|fullscreen|borderless`, `width=`, `height=`,
   `fps_max=`; ook 21:9/ultrawide zoals 3440x1440), of `--windowed/--fullscreen/--width N/--height N`;
 - testmodus: `--test` = windowed 1280x720, geluid uit, geen input-capture, geen venster/melding,
@@ -61,6 +62,19 @@ Windows, PowerShell, llvm-mingw (i686). Standaard `..\..\_tools\llvm-mingw`, and
 
 Uitvoer in `..\work\build\out\`: `half-life-online-<versie>.zip`, `half-life-repack-stub-<versie>.exe`,
 `checksums.txt`, `twofly.json`. Geen release, tag of upload.
+
+## Releases en test-hooks
+
+- **Verhoog bij elke release altijd `VERSION` (mod én repack) en `twofly.json`.** De
+  update-controle is strikt semver-`>`: een release met dezelfde tag/versie wordt nooit
+  opgehaald, ook niet als alleen de stub opnieuw is geüpload. Een stub-only wijziging krijgt
+  dus ook een nieuwe patch-versie.
+- `HLMOD_UPDATE_API` (lokale http-testserver in plaats van de GitHub API) wordt alleen in een
+  **dev-build** meegecompileerd (`.\build.ps1` zonder `-Release`, define `HLMOD_DEV_HOOKS`).
+  Een `-Release`-stub/hook negeert de variabele en gebruikt altijd GitHub.
+- De stub accepteert een nieuwe stub alleen als het echt een PE-image is (MZ + `PE\0\0`,
+  geldige COFF/optional header en section-tabel); anders wordt alleen de mod bijgewerkt en
+  blijft de huidige stub staan.
 
 ## Licentie
 
