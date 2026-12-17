@@ -820,10 +820,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     } else if (fetch_update(cur_version, &rel)) {
         if (replace_self(&s, &rel)) {
             wchar_t re[8192];
+            int k;
             re[0] = 0;
             append_arg(re, 8192, s.self);
             append_arg(re, 8192, L"--updated");
-            if (pass[0]) { wcscat(re, L" "); wcscat(re, pass); }
+            for (k = 1; k < argc; k++) {
+                if (!wcscmp(argv[k], L"--updated") || !wcscmp(argv[k], L"--repack-updated")) continue;
+                append_arg(re, 8192, argv[k]);
+            }
             hl_log("update: restarting into the updated exe");
             hl_log_close();
             close_self(&s);

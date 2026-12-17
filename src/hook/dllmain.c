@@ -253,7 +253,7 @@ static FARPROC WINAPI my_GetProcAddress(HMODULE m, LPCSTR n)
  * Windows loader cannot read a DLL out of our VFS. */
 static void materialize_for_load(const wchar_t *name)
 {
-    wchar_t full[1024], rel[1024];
+    wchar_t full[1024];
     DWORD a;
     if (!hlarc_active() || !name || !*name || !g_hldir[0]) return;
     if (!GetFullPathNameW(name, 1024, full, NULL)) return;
