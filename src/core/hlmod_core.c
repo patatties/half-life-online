@@ -453,8 +453,14 @@ int hl_vfs_map(const wchar_t *full, const hl_vfs_cfg *cfg, int write,
     for (i = 0; full[i] && i + 1 < 1024; i++) norm[i] = full[i] == L'/' ? L'\\' : full[i];
     if (full[i]) return 0;
     norm[i] = 0;
+    if (!hl_path_under(norm, cfg->hldir)) {
+        /* a short (8.3) path from the engine: try the long form once */
+        wchar_t lb[1024];
+        DWORD m = GetLongPathNameW(norm, lb, 1024);
+        if (m == 0 || m >= 1024 || !hl_path_under(lb, cfg->hldir)) return 0;
+        wcscpy(norm, lb);
+    }
     hl = wcslen(cfg->hldir);
-    if (!hl_path_under(norm, cfg->hldir)) return 0;
     rest = norm + hl;
     if (*rest == L'\\') rest++;
     if (!*rest) return 0; /* the HL dir itself */

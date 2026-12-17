@@ -754,9 +754,20 @@ static unsigned char *read_bin_file(const wchar_t *path, size_t *len)
 
 static int temp_loader_dir(wchar_t out[MAX_PATH])
 {
-    wchar_t b[MAX_PATH];
+    wchar_t b[MAX_PATH], lb[MAX_PATH];
     DWORD n = GetTempPathW(MAX_PATH, b);
+    size_t m;
     if (!n || n >= MAX_PATH) return 0;
+    /* Always the LONG form of TEMP: on some PCs TEMP is an 8.3 short path
+     * (e.g. C:\Users\PATATT~1\...\Temp). The engine then hands us long paths
+     * (GetCurrentDirectory/GetModuleFileName) while the VFS root would be the
+     * short path; no path matches and the game finds no gfx.wad. */
+    n = GetLongPathNameW(b, lb, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) {
+        m = wcslen(lb);
+        if (m && lb[m - 1] != L'\\' && m + 1 < MAX_PATH) { lb[m] = L'\\'; lb[m + 1] = 0; }
+        wcscpy(b, lb);
+    }
     _snwprintf(out, MAX_PATH, L"%lsHalf-Life-online", b);
     out[MAX_PATH - 1] = 0;
     return 1;

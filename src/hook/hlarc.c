@@ -111,10 +111,18 @@ static int rel_of(const wchar_t *full, wchar_t *rel, size_t cap)
 
 static int rel_of_any(const wchar_t *path, wchar_t *rel, size_t cap)
 {
-    wchar_t full[1024];
+    wchar_t full[1024], lb[1024];
+    DWORD m;
     if (!full_path(path, full, 1024)) return 0;
     strip_trail(full);
-    return rel_of(full, rel, cap);
+    if (rel_of(full, rel, cap)) return 1;
+    /* short (8.3) path from the engine: map through the long form */
+    m = GetLongPathNameW(full, lb, 1024);
+    if (m > 0 && m < 1024) {
+        strip_trail(lb);
+        return rel_of(lb, rel, cap);
+    }
+    return 0;
 }
 
 static unsigned hash_w(const wchar_t *s)
@@ -244,6 +252,11 @@ int hlarc_init(const wchar_t *repack_exe, const wchar_t *root_dir)
     lower_w(g_root);
     g_root_len = wcslen(g_root);
     if (!full_path(repack_exe, g_self_path, 1024)) return 0;
+    {
+        wchar_t lb[1024];
+        DWORD m = GetLongPathNameW(g_self_path, lb, 1024);
+        if (m > 0 && m < 1024) wcscpy(g_self_path, lb);
+    }
     f = pCreateFileW(g_self_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                      NULL, OPEN_EXISTING, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) { hl_log("vfs: cannot open repack exe %s", hl_u8(g_self_path)); return 0; }

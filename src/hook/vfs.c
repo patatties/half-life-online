@@ -867,11 +867,24 @@ void hl_vfs_init(const wchar_t *hldir, const wchar_t *modroot, const wchar_t *me
     g_test = test;
     InitializeCriticalSection(&g_reg_cs);
     if (hldir && *hldir) {
+        wchar_t lb[MAX_PATH];
         n = GetFullPathNameW(hldir, MAX_PATH, g_hldir, NULL);
         if (n == 0 || n >= MAX_PATH) g_hldir[0] = 0;
-        else if (n > 3 && g_hldir[n - 1] == L'\\') g_hldir[n - 1] = 0;
+        else {
+            if (n > 3 && g_hldir[n - 1] == L'\\') g_hldir[n - 1] = 0;
+            /* Long form: an 8.3 short TEMP (C:\Users\PATATT~1\...) never matches the
+             * long paths the engine uses (cwd, GetModuleFileName), so the VFS would
+             * silently ignore every file open. */
+            n = GetLongPathNameW(g_hldir, lb, MAX_PATH);
+            if (n > 0 && n < MAX_PATH) wcscpy(g_hldir, lb);
+        }
     }
-    if (modroot) wcsncpy(g_modroot, modroot, MAX_PATH - 1);
+    if (modroot) {
+        wchar_t lb[MAX_PATH];
+        wcsncpy(g_modroot, modroot, MAX_PATH - 1);
+        n = GetLongPathNameW(g_modroot, lb, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) wcscpy(g_modroot, lb);
+    }
     if (menu) wcsncpy(g_menu, menu, MAX_PATH - 1);
     if (!GetEnvironmentVariableW(L"HLMOD_USERCFG", g_usercfg, MAX_PATH)) g_usercfg[0] = 0;
     if (mygames) wcsncpy(g_mygames, mygames, MAX_PATH - 1);
