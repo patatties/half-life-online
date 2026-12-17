@@ -3,7 +3,7 @@
 Mod voor de non-Steam Half-Life (KingSOFT "Half-Life - Non Steam", 2006): engine 1.1.2.0,
 build 3266, protocol 47. Geen Steam nodig.
 
-**Status: fase 7 (0.7.0) — VFS-repack, geen uitpakken meer.** Eén `Half-Life.exe` met de hele
+**Status: fase 7 (0.7.1) — VFS-repack, geen uitpakken meer.** Eén `Half-Life.exe` met de hele
 game erin: stub + mod-zip + **ruwe vanilla-data** + index + trailer. Wat er werkt:
 
 - bij start: self-update via de GitHub-releases van deze repo (zip + stub, SHA-256 tegen
@@ -22,7 +22,7 @@ game erin: stub + mod-zip + **ruwe vanilla-data** + index + trailer. Wat er werk
 - opslaglaag: alle writes onder de game-map gaan naar `My Games\Half-Life/{config,saves,logs,cache}`
   (o.a. `config.cfg`, `SAVE\*`, logs, `platform\config`, qconsole), het register
   `HKCU\Software\Valve\Half-Life` gaat naar `config\registry.hiv` (met de ValveKey);
-- versielabel klein in het hoofdmenu (`mod v0.7.0`), via een aangepaste `GameMenu.res`;
+- versielabel klein in het hoofdmenu (`mod v0.7.1`), via een aangepaste `GameMenu.res`;
 - venster: `config/launcher.ini` (`mode=windowed|fullscreen|borderless`, `width=`, `height=`,
   `fps_max=`; ook 21:9/ultrawide zoals 3440x1440), of `--windowed/--fullscreen/--width N/--height N`;
 - testmodus: `--test` = windowed 1280x720, geluid uit, geen input-capture, geen venster/melding,
@@ -30,10 +30,13 @@ game erin: stub + mod-zip + **ruwe vanilla-data** + index + trailer. Wat er werk
   `--dry-run` logt alleen het commando, `--no-update` slaat de update-check over,
   `--verify` controleert de SHA-256 van alle vanilla-bestanden, `--extract-only` test alleen de
   loader-subset;
-- icoon + versie-info in de stub en de hook-DLL.
+- versie-info van de stub (`0.7.1 (<commit>)`) en de hook-DLL; de build pakt de echte `git.exe` ook
+  als een shell-shim in PATH stuk is (anders werd het label `nogit`).
 
-Nog te doen: internet via Steam Spacewar (AppID 480) — LAN werkt; migratie van oude saves/config,
-TwoFly-integratie testen, release-checklist.
+Bekend/open: deze non-Steam-lijn (2005-engine) is **LAN-only** — internet via Steam Spacewar
+(AppID 480) is niet gebouwd; de engine-serverbrowser (Find Servers / Create Server) doet LAN.
+TwoFly-integratie is getest op 0.7.1 (kaart, versie, PLAY, HOST met `+hostname`, `+maxplayers`,
+`+map`; Check-only — de exe werkt zichzelf bij bij het starten).
 
 ## Onderdelen
 

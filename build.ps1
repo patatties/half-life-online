@@ -35,11 +35,33 @@ function Run($exe, [string[]]$a) {
 $ver = (Get-Content (Join-Path $root 'VERSION') -Raw).Trim()
 if ($ver -notmatch '^(\d+)\.(\d+)\.(\d+)$') { throw "VERSION must be MAJOR.MINOR.PATCH, got '$ver'" }
 $maj, $min, $pat = $Matches[1], $Matches[2], $Matches[3]
+# Some shells put a shim before the real git that cannot be launched from PowerShell
+# (access denied), which used to turn every build into "nogit". Prefer a real git.exe.
+function Find-Git {
+    $cands = @()
+    if ($env:HLMOD_GIT) { $cands += $env:HLMOD_GIT }
+    $cands += @('C:\Program Files\Git\cmd\git.exe', 'C:\Program Files\Git\bin\git.exe',
+                'C:\Program Files (x86)\Git\cmd\git.exe', 'C:\Program Files (x86)\Git\bin\git.exe')
+    foreach ($c in $cands) { if ($c -and (Test-Path -LiteralPath $c)) { return $c } }
+    try { $g = Get-Command git -ErrorAction Stop; if ($g -and $g.Source) { return $g.Source } } catch {}
+    return $null
+}
+$git = Find-Git
+$hash = $null
+$dirty = $null
 Push-Location $root
 try {
-    try { $hash = (git rev-parse --short=7 HEAD 2>$null) } catch { $hash = $null }
+    if ($git) {
+        try {
+            $gh = & $git rev-parse --short=7 HEAD 2>$null
+            if ($LASTEXITCODE -eq 0 -and ("$gh".Trim() -match '^[0-9a-f]{4,}$')) { $hash = "$gh".Trim() }
+        } catch { $hash = $null }
+        try {
+            $d = & $git status --porcelain 2>$null
+            if ($LASTEXITCODE -eq 0) { $dirty = ("$d" -join "`n").Trim() }
+        } catch { $dirty = $null }
+    }
     if (-not $hash) { $hash = 'nogit' }
-    try { $dirty = (git status --porcelain 2>$null) } catch { $dirty = $null }
 } finally { Pop-Location }
 if ($dirty) { $hash += '.dirty' }
 if ($Release) { $full = "$ver ($hash)"; $zipVer = $ver } else { $full = "$ver-dev+$hash"; $zipVer = "$ver-dev-$($hash -replace '\.', '-')" }
