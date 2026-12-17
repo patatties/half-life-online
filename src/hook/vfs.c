@@ -29,6 +29,7 @@ static wchar_t g_hldir[MAX_PATH], g_modroot[MAX_PATH], g_menu[MAX_PATH], g_hive[
 static int g_test;
 static volatile LONG g_logged;
 static int g_vfs_ready;
+static int g_arc_expected; /* HLMOD_VFS_EXE was given: the vanilla MUST come from the archive */
 
 static void *(__cdecl *o_fopen)(const char *, const char *);
 static int (__cdecl *o_fopen_s)(void **, const char *, const char *);
@@ -901,12 +902,23 @@ void hl_vfs_init(const wchar_t *hldir, const wchar_t *modroot, const wchar_t *me
         hl_log("vfs: %s\\hlmod -> %s\\hlmod%s%s", hl_u8(g_hldir), hl_u8(g_modroot),
                g_menu[0] ? ", GameMenu.res -> " : "", g_menu[0] ? hl_u8(g_menu) : "");
         if (GetEnvironmentVariableW(L"HLMOD_VFS_EXE", ve, MAX_PATH) > 0 && ve[0]) {
+            g_arc_expected = 1;
             if (hlarc_init(ve, g_hldir)) hl_log("vfs: serving vanilla from repack exe %s (no unpack)", hl_u8(ve));
             else hl_log("vfs: WARNING repack exe %s could not be opened (vanilla must be on disk)", hl_u8(ve));
         } else {
             hl_log("vfs: HLMOD_VFS_EXE not set (vanilla on disk)");
         }
     }
+}
+
+/* Is the file layer really serving the game? The stub checks this (via a named
+ * event dllmain.c sets) before it lets hl.exe run: without the archive the engine
+ * cannot find valve\gfx.wad and only shows "W_LoadWadFile: couldn't load gfx.wad". */
+int hl_vfs_serving(void)
+{
+    if (!g_vfs_ready) return 0;
+    if (g_arc_expected) return hlarc_active();
+    return 1;
 }
 
 int hl_vfs_hook_module(HMODULE m)

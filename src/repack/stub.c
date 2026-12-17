@@ -31,7 +31,7 @@
 #include "updater.h"
 #include "classic_format.h"
 
-enum { EXIT_BAD_BIN = 5, EXIT_UNPACK = 6, EXIT_SELF = 7 };
+enum { EXIT_BAD_BIN = 5, EXIT_UNPACK = 6, EXIT_SELF = 7, EXIT_HOOK = 8 };
 
 #define API_TIMEOUT_MS 3000
 #define DL_TIMEOUT_MS  30000
@@ -591,7 +591,7 @@ static int replace_self(const selfinfo *s, const new_release *r)
             ok = hlcp_trailer_read(tb, new_size, &chk);
         }
     }
-    if (!ok) { hl_log("update: writing %ls failed", hl_u8(nw)); DeleteFileW(nw); return 0; }
+    if (!ok) { hl_log("update: writing %s failed", hl_u8(nw)); DeleteFileW(nw); return 0; }
     DeleteFileW(old);
     if (!MoveFileExW(s->self, old, MOVEFILE_REPLACE_EXISTING)) {
         hl_log("update: cannot rename the running exe (%lu)", GetLastError());
@@ -604,7 +604,7 @@ static int replace_self(const selfinfo *s, const new_release *r)
         DeleteFileW(nw);
         return 0;
     }
-    hl_log("update: %ls replaced in place (mod %s%s); old exe is %ls", hl_u8(s->self), r->version,
+    hl_log("update: %s replaced in place (mod %s%s); old exe is %s", hl_u8(s->self), r->version,
            r->stub ? " + new stub" : "", hl_u8(old));
     return 1;
 }
@@ -654,6 +654,27 @@ static int inject_dll(HANDLE proc, const wchar_t *dll)
     return th && code != 0;
 }
 
+/* hlmod_hook.dll sets this event at the end of its DllMain, but only when the
+ * file layer is really serving (hl_vfs_serving()). Without the file layer the
+ * engine cannot find valve\gfx.wad and only shows a cryptic Fatal Error. */
+static int hook_serving(HANDLE proc)
+{
+    wchar_t name[64];
+    DWORD pid = GetProcessId(proc);
+    int i;
+    _snwprintf(name, 64, L"Local\\hlmod_hook_ready_%lu", (unsigned long)pid);
+    for (i = 0; i < 30; i++) {
+        HANDLE ev = OpenEventW(SYNCHRONIZE, FALSE, name);
+        if (ev) {
+            DWORD r = WaitForSingleObject(ev, 0);
+            CloseHandle(ev);
+            if (r == WAIT_OBJECT_0) return 1;
+        }
+        Sleep(100);
+    }
+    return 0;
+}
+
 static int run_wait(wchar_t *cmd, const wchar_t *cwd, DWORD flags, const wchar_t *hookdll, DWORD *code, int timeout_ms)
 {
     STARTUPINFOW si;
@@ -665,8 +686,26 @@ static int run_wait(wchar_t *cmd, const wchar_t *cwd, DWORD flags, const wchar_t
         return 0;
     }
     if (hookdll && *hookdll) {
-        if (!inject_dll(pi.hProcess, hookdll))
-            hl_log("WARNING: could not inject the hook DLL (%lu); the game runs without the file/registry layer", GetLastError());
+        int ok = 0, attempt;
+        for (attempt = 1; attempt <= 3 && !ok; attempt++) {
+            ok = inject_dll(pi.hProcess, hookdll);
+            if (!ok) {
+                hl_log("hook: injection attempt %d failed (%lu)", attempt, GetLastError());
+                Sleep(150);
+            }
+        }
+        if (!ok || !hook_serving(pi.hProcess)) {
+            hl_log("ERROR: %s; the game is not started (it would only show "
+                   "\"W_LoadWadFile: couldn't load gfx.wad\")", ok ? "the mod layer did not come up" : "the hook DLL could not be injected");
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 5000);
+            GetExitCodeProcess(pi.hProcess, code);
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            *code = EXIT_HOOK;
+            return 1;
+        }
+        hl_log("hook: mod layer ready (file layer serving)");
     }
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
@@ -797,8 +836,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 
     _snwprintf(old, MAX_PATH, L"%ls.old", s.self);
     if (file_exists(old)) {
-        if (DeleteFileW(old)) hl_log("update: removed %ls", hl_u8(old));
-        else hl_log("update: %ls still in use, removed next time", hl_u8(old));
+        if (DeleteFileW(old)) hl_log("update: removed %s", hl_u8(old));
+        else hl_log("update: %s still in use, removed next time", hl_u8(old));
     }
 
     if (!load_self(&s, verify)) return EXIT_BAD_BIN;
@@ -910,7 +949,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             static const char def[] = "mode=windowed width=0 height=0 fps_max=0";
             write_file(cfgfile, def, sizeof def - 1);
             ct = read_small(cfgfile);
-            hl_log("config: wrote default %ls", hl_u8(cfgfile));
+            hl_log("config: wrote default %s", hl_u8(cfgfile));
         }
         if (ct) {
             cmode = cfg_is(ct, "mode=", "fullscreen") ? 0 : (cfg_is(ct, "mode=", "borderless") ? 2 : 1);
@@ -985,7 +1024,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
                     if (write_file(menufile, out, strlen(out))) {
                         SetEnvironmentVariableW(L"HLMOD_MENU_FILE", menufile);
                         hl_log("menu: version label %s in %s", label, hl_u8(menufile));
-                    } else hl_log("menu: could not write %ls", hl_u8(menufile));
+                    } else hl_log("menu: could not write %s", hl_u8(menufile));
                     free(out);
                 } else hl_log("menu: no usable GameMenu.res in archive");
             } else hl_log("menu: could not read GameMenu.res from archive");
@@ -994,10 +1033,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     }
     hookpath[0] = 0;
     _snwprintf(hookpath, MAX_PATH, L"%ls\\hlmod\\hlmod_hook.dll", ldir);
-    if (file_exists(hookpath)) hl_log("hook: %ls", hl_u8(hookpath));
-    else { hl_log("hook: %ls not found; no file/registry layer this run", hl_u8(hookpath)); hookpath[0] = 0; }
+    if (file_exists(hookpath)) hl_log("hook: %s", hl_u8(hookpath));
+    else {
+        /* Without the hook DLL the engine cannot find the vanilla at all. Stop here with a
+         * clear message; do not let it show "W_LoadWadFile: couldn't load gfx.wad". */
+        hl_log("ERROR: %s not found; not starting the game without the mod layer", hl_u8(hookpath));
+        hl_log_close();
+        remove_dir(ldir);
+        close_self(&s);
+        fail_msg(L"Half-Life", L"Half-Life could not start: the mod layer (hlmod\\hlmod_hook.dll) is missing.\n\n"
+                 L"See %ls\\logs\\stub.log", mygames);
+        return EXIT_HOOK;
+    }
     hl_log("starting: %s (in %s)", hl_u8(cmd), hl_u8(ldir));
-    hl_log_close();
+    /* keep the log open while the game runs: run_wait logs the hook checks and the
+     * clear error when the mod layer fails to come up. */
     close_self(&s);
     if (dry_run) { remove_dir(ldir); return 0; }
     if (!run_wait(cmd, ldir, 0, hookpath, &code, g_test ? ((quit_after >= 0 ? quit_after : 300) * 1000) : 0)) {
@@ -1008,6 +1058,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     }
     remove_dir(ldir);
     hl_log_open(mygames, L"stub", 0);
+    if (code == EXIT_HOOK) {
+        hl_log("Half-Life not started: the mod layer could not be loaded");
+        hl_log_close();
+        fail_msg(L"Half-Life", L"Half-Life could not start: the mod layer (file layer/VFS) did not become active.\n"
+                 L"The game would only show \"W_LoadWadFile: couldn't load gfx.wad\".\n\n"
+                 L"See %ls\\logs\\stub.log and hook.log", mygames);
+        return EXIT_HOOK;
+    }
     hl_log("Half-Life exited with code %lu; temp loader dir removed", code);
     hl_log_close();
     return (int)code;

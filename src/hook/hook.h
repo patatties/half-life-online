@@ -23,6 +23,8 @@ void hl_vfs_init(const wchar_t *hldir, const wchar_t *modroot, const wchar_t *me
                  const wchar_t *mygames, int test);
 /* Installs the file + registry IAT hooks in one module; returns #slots patched. */
 int hl_vfs_hook_module(HMODULE m);
+/* 1 = the file layer is up and (in repack mode) the archive is open and active. */
+int hl_vfs_serving(void);
 /* Write guard for a module OUTSIDE the HL dir (Steam DLLs, ucrtbase): only writes
  * below the HL dir are redirected; test mode audits every write (logs\writes.log). */
 int hl_vfs_guard_module(HMODULE m);

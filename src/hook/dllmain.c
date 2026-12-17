@@ -408,6 +408,23 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         set_dpi_awareness();
         hl_vfs_init(g_hldir, g_modroot, g_menu, g_mygames, g_test);
         hl_vfs_inline_reg();
+        /* Tell the stub that the file layer is really serving (named event; the
+         * handle stays open so the event lives as long as this process). Without
+         * it the stub refuses to let the engine run: it would only show
+         * "W_LoadWadFile: couldn't load gfx.wad". */
+        {
+            wchar_t evname[64];
+            _snwprintf(evname, 64, L"Local\\hlmod_hook_ready_%lu", (unsigned long)GetCurrentProcessId());
+            {
+                HANDLE ev = CreateEventW(NULL, TRUE, FALSE, evname);
+                if (ev && hl_vfs_serving()) {
+                    SetEvent(ev);
+                    hl_log("vfs: ready event set (%ls)", evname);
+                } else if (ev) {
+                    hl_log("vfs: NOT serving; the stub will not start the game");
+                }
+            }
+        }
 
 
         /* Only the main exe here: patching an IAT is safe under the loader lock,
