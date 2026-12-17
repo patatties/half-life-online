@@ -18,6 +18,7 @@
 #include "hlmod_common.h"
 #include "hlmod_core.h"
 #include "hook.h"
+#include "vfsarc.h"
 #include "version.h"
 
 static int g_test, g_no_input, g_mute;
@@ -237,11 +238,52 @@ static HMODULE (WINAPI *o_LoadLibraryA)(LPCSTR);
 static HMODULE (WINAPI *o_LoadLibraryW)(LPCWSTR);
 static HMODULE (WINAPI *o_LoadLibraryExA)(LPCSTR, HANDLE, DWORD);
 static HMODULE (WINAPI *o_LoadLibraryExW)(LPCWSTR, HANDLE, DWORD);
+static FARPROC (WINAPI *o_GetProcAddress)(HMODULE, LPCSTR);
 
-static HMODULE WINAPI my_LoadLibraryA(LPCSTR n) { HMODULE m = o_LoadLibraryA(n); DWORD e = GetLastError(); if (m) hook_new_modules(); SetLastError(e); return m; }
-static HMODULE WINAPI my_LoadLibraryW(LPCWSTR n) { HMODULE m = o_LoadLibraryW(n); DWORD e = GetLastError(); if (m) hook_new_modules(); SetLastError(e); return m; }
-static HMODULE WINAPI my_LoadLibraryExA(LPCSTR n, HANDLE f, DWORD fl) { HMODULE m = o_LoadLibraryExA(n, f, fl); DWORD e = GetLastError(); if (m) hook_new_modules(); SetLastError(e); return m; }
-static HMODULE WINAPI my_LoadLibraryExW(LPCWSTR n, HANDLE f, DWORD fl) { HMODULE m = o_LoadLibraryExW(n, f, fl); DWORD e = GetLastError(); if (m) hook_new_modules(); SetLastError(e); return m; }
+static FARPROC WINAPI my_GetProcAddress(HMODULE m, LPCSTR n)
+{
+    FARPROC p = o_GetProcAddress(m, n);
+    void *ov;
+    if (p && n && (ov = hl_vfs_override_proc(m, n)) != NULL) return (FARPROC)ov;
+    return p;
+}
+
+/* A DLL inside the HL dir that is not in the temp loader subset (e.g. an addon
+ * DLL) is materialized from the repack archive right before LoadLibrary: the
+ * Windows loader cannot read a DLL out of our VFS. */
+static void materialize_for_load(const wchar_t *name)
+{
+    wchar_t full[1024], rel[1024];
+    DWORD a;
+    if (!hlarc_active() || !name || !*name || !g_hldir[0]) return;
+    if (!GetFullPathNameW(name, 1024, full, NULL)) return;
+    if (!hl_path_under(full, g_hldir)) return;
+    a = GetFileAttributesW(full);
+    if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) return;
+    if (hlarc_materialize(full, full)) hl_log("vfs: materialized %s for LoadLibrary", hl_u8(full));
+}
+static HMODULE WINAPI my_LoadLibraryA(LPCSTR n)
+{
+    wchar_t w[1024];
+    if (n && MultiByteToWideChar(CP_ACP, 0, n, -1, w, 1024)) materialize_for_load(w);
+    { HMODULE m = o_LoadLibraryA(n); DWORD e = GetLastError(); if (m) hook_new_modules(); SetLastError(e); return m; }
+}
+static HMODULE WINAPI my_LoadLibraryW(LPCWSTR n)
+{
+    materialize_for_load(n);
+    { HMODULE m = o_LoadLibraryW(n); DWORD e = GetLastError(); if (m) hook_new_modules(); SetLastError(e); return m; }
+}
+static HMODULE WINAPI my_LoadLibraryExA(LPCSTR n, HANDLE f, DWORD fl)
+{
+    wchar_t w[1024];
+    if (n && MultiByteToWideChar(CP_ACP, 0, n, -1, w, 1024)) materialize_for_load(w);
+    { HMODULE m = o_LoadLibraryExA(n, f, fl); DWORD e = GetLastError(); if (m) hook_new_modules(); SetLastError(e); return m; }
+}
+static HMODULE WINAPI my_LoadLibraryExW(LPCWSTR n, HANDLE f, DWORD fl)
+{
+    materialize_for_load(n);
+    { HMODULE m = o_LoadLibraryExW(n, f, fl); DWORD e = GetLastError(); if (m) hook_new_modules(); SetLastError(e); return m; }
+}
 
 static int hook_loader(HMODULE m)
 {
@@ -250,6 +292,7 @@ static int hook_loader(HMODULE m)
     n += hl_iat_hook(m, "kernel32.dll", "LoadLibraryW", (void *)my_LoadLibraryW, NULL);
     n += hl_iat_hook(m, "kernel32.dll", "LoadLibraryExA", (void *)my_LoadLibraryExA, NULL);
     n += hl_iat_hook(m, "kernel32.dll", "LoadLibraryExW", (void *)my_LoadLibraryExW, NULL);
+    n += hl_iat_hook(m, "kernel32.dll", "GetProcAddress", (void *)my_GetProcAddress, NULL);
     return n;
 }
 
@@ -358,6 +401,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         o_LoadLibraryW = (void *)GetProcAddress(k32, "LoadLibraryW");
         o_LoadLibraryExA = (void *)GetProcAddress(k32, "LoadLibraryExA");
         o_LoadLibraryExW = (void *)GetProcAddress(k32, "LoadLibraryExW");
+        o_GetProcAddress = (void *)GetProcAddress(k32, "GetProcAddress");
         u32 = LoadLibraryW(L"user32.dll"); /* hl.exe imports it, so this only bumps the refcount */
         o_ShowWindow = (void *)GetProcAddress(u32, "ShowWindow");
         o_SetWindowPos = (void *)GetProcAddress(u32, "SetWindowPos");

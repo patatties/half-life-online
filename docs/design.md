@@ -1,5 +1,15 @@
 # Ontwerp — Half-Life non-Steam mod (half-life-online)
 
+## Huidige vorm (v0.7.0, fase 7): VFS-repack
+
+`Half-Life.exe` = `[stub PE][mod-zip][ruwe vanilla-data][index][trailer 512]` (`src/repack/classic_format.h`).
+De vanilla staat ruw in de exe; de VFS in `hlmod_hook.dll` (`src/hook/hlarc.c` + `vfs.c`) leest alle
+bestanden rechtstreeks uit de exe (CreateFile/ReadFile/seek/size/mapping/attributes/find + CRT-route via
+ucrtbase). De stub pakt alleen de loader-subset (root-bestanden, `gldrv`, alle `*.dll`; ± 25 MB) + de
+mod-zip naar `%TEMP%\Half-Life-online` (en ruimt die na afloop/na crash op). Geen `cache\game` in
+`My Games`; writes/state/registry gaan naar `My Games\Half-Life`. Mod vóór vanilla; index met
+SHA-256 per bestand en index-hash in de trailer (stub controleert die elke start).
+
 ## Basis
 
 - Vanilla: KingSOFT "Half-Life - Non Steam" (2006), engine 1.1.2.0, build 3266, protocol 47.

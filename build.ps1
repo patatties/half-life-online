@@ -73,15 +73,13 @@ try {
 $stub = Join-Path $build 'stub\Half-Life.exe'
 New-Item -ItemType Directory -Force (Split-Path $stub) | Out-Null
 Run $cc ($common + @('-municode', '-mwindows', '-static', '-s', '-o', $stub,
-    "$root\src\repack\stub.c", "$root\src\repack\hlrpk.c", "$root\src\launcher\updater.c", (Join-Path $objdir 'stub.res.o')) + $core +
+    "$root\src\repack\stub.c", "$root\src\launcher\updater.c", (Join-Path $objdir 'stub.res.o')) + $core +
     @('-lcabinet', '-lwinhttp', '-lgdi32', '-luser32') + $sys)
 Run $cc ($common + @('-shared', '-static', '-s', '-o', (Join-Path $stage 'hlmod\hlmod_hook.dll'),
-    "$root\src\hook\dllmain.c", "$root\src\hook\vfs.c", "$root\src\hook\iat.c", (Join-Path $objdir 'hook.res.o')) + $core +
+    "$root\src\hook\dllmain.c", "$root\src\hook\vfs.c", "$root\src\hook\hlarc.c", "$root\src\hook\iat.c", (Join-Path $objdir 'hook.res.o')) + $core +
     @('-lpsapi', '-lgdi32', '-luser32') + $sys)
-Run $cc ($common + @('-static', '-s', '-o', (Join-Path $build 'hlpack.exe'),
-    "$root\src\repack\hlpack.c", "$root\src\repack\hlrpk.c", "$root\src\core\hlmod_core.c") + $sys)
 Run $cc ($common + @('-static', '-s', '-o', (Join-Path $build 'hlrepack.exe'),
-    "$root\src\repack\hlrepack.c", "$root\src\repack\hlrpk.c") + $core + @('-lcabinet') + $sys)
+    "$root\src\repack\hlrepack.c") + $core + $sys)
 
 # ---- stage + release files -------------------------------------------------
 Copy-Item "$root\game\hlmod\*" "$stage\hlmod" -Recurse

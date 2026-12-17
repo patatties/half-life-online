@@ -1,27 +1,27 @@
-/* Half-Life.exe - stub van de single-file repack (non-Steam Half-Life, 2005,
- * engine 1.1.2.0 / build 3266 / protocol 47, KingSOFT "Half-Life - Non Steam").
+/* Half-Life.exe - stub van de single-file VFS-repack (non-Steam Half-Life,
+ * 2005, engine 1.1.2.0 / build 3266 / protocol 47, KingSOFT "Half-Life - Non Steam").
  *
- *   Half-Life.exe = [stub][mod zip][vanilla bin (hlrpk)][trailer 512]  (classic_format.h)
+ *   Half-Life.exe = [stub][mod zip][vanilla raw data][index][trailer 512]  (classic_format.h)
  *
- * Bij elke start:
- *  1. trailer + vanilla-bin controleren (content id, label, index-hash);
- *  2. kijken of er een nieuwere release van patatties/half-life-online is
- *     (3 s): zip + checksums.txt + eventueel een nieuwe stub downloaden,
- *     SHA-256 controleren en de exe in-place vervangen (draaiende exe -> .old,
- *     nieuwe exe ervoor in de plaats, opnieuw starten). Alleen-lezen map: de
+ * De vanilla staat RUW in de exe; de VFS in hlmod_hook.dll leest alles rechtstreeks
+ * uit de exe. Bij elke start:
+ *  1. trailer + index controleren (index-hash, grenzen, per bestand SHA-256);
+ *  2. kijken of er een nieuwere release van patatties/half-life-online is (3 s):
+ *     zip + checksums.txt + eventueel nieuwe stub downloaden, SHA-256 controleren en
+ *     de exe in-place vervangen (draaiende exe -> .old, nieuwe exe ervoor, opnieuw
+ *     starten). De vanilla-data in de exe blijft daarbij staan. Alleen-lezen map: de
  *     nieuwe mod-zip gaat naar cache\update\ en wordt van daar gebruikt;
- *  3. de vanilla eenmalig uitpakken naar
- *     Documents\My Games\Half-Life\cache\game\<id16>\ (SHA-256 per bestand;
- *     daarna alleen groottecontrole en herstel van wat ontbreekt) en de
- *     mod-zip daarin uitpakken (hlmod-map);
- *  4. hl.exe -game hlmod -nomaster -insecure (+ eigen argumenten) starten
- *     vanuit die map en wachten op het exitcode.
+ *  3. alleen de loader-subset (root-bestanden, gldrv, alle *.dll) + de mod-zip + de
+ *     server-dll naar %TEMP%\Half-Life-online (snel, tientallen MB); de rest van de
+ *     vanilla wordt NIET uitgepakt;
+ *  4. hl.exe -game hlmod -nomaster -insecure (+ eigen argumenten) starten vanuit die
+ *     tijdelijke map, hlmod_hook.dll injecteren (VFS: HLMOD_VFS_EXE = deze exe) en
+ *     wachten; de tijdelijke map wordt daarna (ook na een crash: volgende start) weggegooid.
  * Niets naast de exe behalve de update zelf. Log: My Games\Half-Life\logs\stub.log
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
-#include <compressapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,7 +29,6 @@
 #include "hlmod_common.h"
 #include "hlmod_core.h"
 #include "updater.h"
-#include "hlrpk.h"
 #include "classic_format.h"
 
 enum { EXIT_BAD_BIN = 5, EXIT_UNPACK = 6, EXIT_SELF = 7 };
@@ -38,12 +37,12 @@ enum { EXIT_BAD_BIN = 5, EXIT_UNPACK = 6, EXIT_SELF = 7 };
 #define DL_TIMEOUT_MS  30000
 #define MAX_ZIP_BYTES  (64u << 20)
 #define MAX_STUB_BYTES (16u << 20)
+#define MAX_INDEX_BYTES (64u << 20)
 
 static const char *k_repo_path = "/repos/patatties/half-life-online/releases/latest";
 static const char *k_dl_prefix = "https://github.com/patatties/half-life-online/releases/download/";
 
 static int g_test;
-static HWND g_progress;
 
 static void fail_msg(const wchar_t *title, const wchar_t *fmt, ...)
 {
@@ -61,6 +60,12 @@ static int file_exists(const wchar_t *p)
 {
     DWORD a = GetFileAttributesW(p);
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static int dir_exists(const wchar_t *p)
+{
+    DWORD a = GetFileAttributesW(p);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 static int read_at(HANDLE f, uint64_t off, void *buf, DWORD n)
@@ -114,7 +119,7 @@ static char *read_small(const wchar_t *path)
 static void append_arg(wchar_t *cmd, size_t cap, const wchar_t *a)
 {
     size_t n = wcslen(cmd);
-    int quote = !*a || wcspbrk(a, L" \t\42") != NULL;
+    int quote = !*a || wcspbrk(a, L" \t\"") != NULL;
     const wchar_t *p;
     if (n + 2 >= cap) return;
     if (n) cmd[n++] = L' ';
@@ -140,67 +145,33 @@ static void append_arg(wchar_t *cmd, size_t cap, const wchar_t *a)
     cmd[n] = 0;
 }
 
-static wchar_t g_progress_text[128] = L"Preparing Half-Life (first start)...";
-
-static LRESULT CALLBACK progress_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+static void remove_dir(const wchar_t *dir)
 {
-    if (m == WM_PAINT) {
-        PAINTSTRUCT ps;
-        RECT r;
-        HDC dc = BeginPaint(h, &ps);
-        GetClientRect(h, &r);
-        FillRect(dc, &r, (HBRUSH)(COLOR_BTNFACE + 1));
-        SetBkMode(dc, TRANSPARENT);
-        SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-        DrawTextW(dc, g_progress_text, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        EndPaint(h, &ps);
-        return 0;
+    wchar_t pat[MAX_PATH];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    _snwprintf(pat, MAX_PATH, L"%ls\\*", dir);
+    pat[MAX_PATH - 1] = 0;
+    h = FindFirstFileW(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            wchar_t p[MAX_PATH];
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+            _snwprintf(p, MAX_PATH, L"%ls\\%ls", dir, fd.cFileName);
+            p[MAX_PATH - 1] = 0;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) remove_dir(p);
+            else { SetFileAttributesW(p, FILE_ATTRIBUTE_NORMAL); DeleteFileW(p); }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
     }
-    if (m == WM_CLOSE) return 0;
-    if (m == WM_APP) { DestroyWindow(h); PostQuitMessage(0); return 0; }
-    return DefWindowProcW(h, m, w, l);
+    SetFileAttributesW(dir, FILE_ATTRIBUTE_NORMAL);
+    RemoveDirectoryW(dir);
 }
 
-static DWORD WINAPI progress_thread(LPVOID ev)
+static const wchar_t *base_name(const wchar_t *p)
 {
-    WNDCLASSW wc;
-    MSG msg;
-    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
-    memset(&wc, 0, sizeof wc);
-    wc.lpfnWndProc = progress_proc;
-    wc.hInstance = GetModuleHandleW(NULL);
-    wc.lpszClassName = L"HalfLifeClassicProgress";
-    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_WAIT);
-    RegisterClassW(&wc);
-    g_progress = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"Half-Life", WS_POPUP | WS_BORDER | WS_CAPTION,
-                                 (sw - 420) / 2, (sh - 110) / 2, 420, 110, NULL, NULL, wc.hInstance, NULL);
-    if (g_progress) ShowWindow(g_progress, SW_SHOWNORMAL);
-    SetEvent((HANDLE)ev);
-    while (GetMessageW(&msg, NULL, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
-    return 0;
-}
-
-static void progress_open(void)
-{
-    HANDLE ev, th;
-    if (g_test) return;
-    ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-    th = CreateThread(NULL, 0, progress_thread, ev, 0, NULL);
-    if (th) { WaitForSingleObject(ev, 3000); CloseHandle(th); }
-    CloseHandle(ev);
-}
-
-static void progress_set(int pct)
-{
-    if (!g_progress) return;
-    _snwprintf(g_progress_text, 128, L"Preparing Half-Life (first start)... %d%%", pct);
-    InvalidateRect(g_progress, NULL, FALSE);
-}
-
-static void progress_close(void)
-{
-    if (g_progress) PostMessageW(g_progress, WM_APP, 0, 0);
-    g_progress = NULL;
+    const wchar_t *s = wcsrchr(p, L'\\');
+    return s ? s + 1 : p;
 }
 
 /* ------------------------------------------------------ the exe itself --- */
@@ -209,289 +180,234 @@ typedef struct {
     wchar_t self[MAX_PATH];
     hlcp_trailer tr;
     uint64_t exe_size;
+    HANDLE f;
+    unsigned char *idx;
+    size_t idx_size;
+    hlcp_entry *e;
+    int n;
 } selfinfo;
 
-static int read_self(selfinfo *s)
+static int read_entry(const selfinfo *s, int i, uint64_t off, void *buf, DWORD n)
 {
-    HANDLE f = CreateFileW(s->self, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (off + n > s->e[i].size) return 0;
+    return read_at(s->f, s->tr.data_off + s->e[i].off + off, buf, n);
+}
+
+static int find_entry(const selfinfo *s, const char *rel)
+{
+    int i;
+    for (i = 0; i < s->n; i++)
+        if (_stricmp(s->e[i].path, rel) == 0) return i;
+    return -1;
+}
+
+static int load_self(selfinfo *s, int verify)
+{
     LARGE_INTEGER sz;
-    uint8_t t[HLCP_TRAILER_SIZE];
-    int ok;
-    if (f == INVALID_HANDLE_VALUE) return 0;
-    ok = GetFileSizeEx(f, &sz) && sz.QuadPart > HLCP_TRAILER_SIZE &&
-         read_at(f, (uint64_t)sz.QuadPart - HLCP_TRAILER_SIZE, t, sizeof t) &&
-         hlcp_trailer_read(t, (uint64_t)sz.QuadPart, &s->tr);
+    uint8_t tb[HLCP_TRAILER_SIZE];
+    uint32_t count = 0;
+    size_t pos = HLCP_IDX_HDR_SIZE;
+    int err = 0, i;
+    char hex[65];
+    memset(s, 0, sizeof *s);
+    s->f = INVALID_HANDLE_VALUE;
+    GetModuleFileNameW(NULL, s->self, MAX_PATH);
+    s->f = CreateFileW(s->self, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                       FILE_FLAG_RANDOM_ACCESS, NULL);
+    if (s->f == INVALID_HANDLE_VALUE) { fail_msg(L"Half-Life", L"Cannot read %ls", s->self); return 0; }
+    if (!GetFileSizeEx(s->f, &sz)) { fail_msg(L"Half-Life", L"Cannot read %ls", s->self); return 0; }
     s->exe_size = (uint64_t)sz.QuadPart;
-    CloseHandle(f);
-    return ok;
-}
-
-/* Leest [off, off+len) van de draaiende exe. */
-static unsigned char *read_self_part(const selfinfo *s, uint64_t off, uint64_t len)
-{
-    HANDLE f = CreateFileW(s->self, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
-    unsigned char *b;
-    if (f == INVALID_HANDLE_VALUE) return NULL;
-    b = (unsigned char *)malloc((size_t)len + 1);
-    if (b && !read_at(f, off, b, (DWORD)len)) { free(b); b = NULL; }
-    CloseHandle(f);
-    return b;
-}
-
-/* ---------------------------------------------------------- the bin --- */
-
-typedef struct {
-    HANDLE f;
-    uint64_t base;
-    hlrpk_bin_header h;
-    unsigned char *idx;
-    hlrpk_entry *e;
-    int n;
-} binfile;
-
-static int open_bin(const selfinfo *s, binfile *b)
-{
-    uint8_t hdr[HLRPK_BIN_HDR_SIZE];
-    char id[65];
-    size_t pos = 0;
-    int err = 0;
-    memset(b, 0, sizeof *b);
-    b->base = s->tr.bin_off;
-    b->f = CreateFileW(s->self, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, NULL);
-    if (b->f == INVALID_HANDLE_VALUE) { fail_msg(L"Half-Life", L"Cannot read %ls", s->self); return 0; }
-    if (!read_at(b->f, b->base, hdr, sizeof hdr) || !hlrpk_bin_header_read(hdr, &b->h)) {
-        fail_msg(L"Half-Life", L"Half-Life.exe is damaged (no game data inside).\n\n%ls", s->self);
+    if (s->exe_size < HLCP_TRAILER_SIZE || !read_at(s->f, s->exe_size - HLCP_TRAILER_SIZE, tb, sizeof tb) ||
+        !hlcp_trailer_read(tb, s->exe_size, &s->tr)) {
+        fail_msg(L"Half-Life", L"Half-Life.exe is damaged or incomplete (no game data found).\n\n%ls", s->self);
         return 0;
     }
-    if (strcmp(b->h.content_id, s->tr.content_id) != 0 || strcmp(b->h.label, s->tr.label) != 0 ||
-        b->h.file_size != s->tr.bin_size) {
-        fail_msg(L"Half-Life", L"Half-Life.exe is damaged (the game data inside does not match the exe info).\n\n%ls", s->self);
+    if (s->tr.index_size > MAX_INDEX_BYTES) { fail_msg(L"Half-Life", L"Half-Life.exe is damaged (index too large)."); return 0; }
+    s->idx_size = (size_t)s->tr.index_size;
+    s->idx = (unsigned char *)malloc(s->idx_size);
+    if (!s->idx || !read_at(s->f, s->tr.index_off, s->idx, (DWORD)s->idx_size)) {
+        fail_msg(L"Half-Life", L"Half-Life.exe is damaged (cannot read the file list).");
         return 0;
     }
-    b->idx = (unsigned char *)malloc((size_t)b->h.index_size);
-    b->e = (hlrpk_entry *)calloc(b->h.count ? b->h.count : 1, sizeof *b->e);
-    if (!b->idx || !b->e || !read_at(b->f, b->base + b->h.index_off, b->idx, (DWORD)b->h.index_size) ||
-        !hl_sha256_hex(b->idx, (size_t)b->h.index_size, id) || strcmp(id, b->h.content_id) != 0) {
+    if (!hl_sha256_hex(s->idx, s->idx_size, hex) || strcmp(hex, s->tr.index_sha) != 0) {
         fail_msg(L"Half-Life", L"Half-Life.exe is damaged (its file list does not match its hash).\n\n%ls", s->self);
         return 0;
     }
-    while (b->n < (int)b->h.count && hlrpk_entry_next(b->idx, (size_t)b->h.index_size, &pos, &b->e[b->n], b->h.index_off, &err))
-        b->n++;
-    if (err || b->n != (int)b->h.count || pos != b->h.index_size) {
-        fail_msg(L"Half-Life", L"Half-Life.exe is damaged (bad file entry %d).\n\n%ls", b->n, s->self);
+    if (!hlcp_idx_header_read(s->idx, &count)) { fail_msg(L"Half-Life", L"Half-Life.exe is damaged (bad index header)."); return 0; }
+    s->e = (hlcp_entry *)calloc(count ? count : 1, sizeof *s->e);
+    if (!s->e) return 0;
+    while (s->n < (int)count && hlcp_entry_next(s->idx, s->idx_size, &pos, &s->e[s->n], s->tr.data_size, &err))
+        s->n++;
+    if (err || s->n != (int)count || pos != s->idx_size) {
+        fail_msg(L"Half-Life", L"Half-Life.exe is damaged (bad file entry %d).\n\n%ls", s->n, s->self);
         return 0;
     }
-    hl_log("bin: ok (%s, %u files, offset %llu)", b->h.label, b->h.count, (unsigned long long)b->base);
+    if (verify) {
+        uint64_t total = 0;
+        for (i = 0; i < s->n; i++) {
+            unsigned char *buf = (unsigned char *)malloc((size_t)s->e[i].size + 1);
+            if (!buf || !read_entry(s, i, 0, buf, (DWORD)s->e[i].size) ||
+                !hl_sha256_hex(buf, (size_t)s->e[i].size, hex)) {
+                free(buf);
+                fail_msg(L"Half-Life", L"Half-Life.exe is damaged (cannot read %hs).", s->e[i].path);
+                return 0;
+            }
+            {
+                uint8_t sha[32];
+                int k;
+                for (k = 0; k < 32; k++) {
+                    unsigned v;
+                    sscanf(hex + 2 * k, "%2x", &v);
+                    sha[k] = (uint8_t)v;
+                }
+                if (memcmp(sha, s->e[i].sha, 32) != 0) {
+                    free(buf);
+                    fail_msg(L"Half-Life", L"Half-Life.exe is damaged (SHA-256 mismatch for %hs).", s->e[i].path);
+                    return 0;
+                }
+            }
+            total += s->e[i].size;
+            free(buf);
+        }
+        hl_log("verify: %d files, %llu bytes, all SHA-256 ok", s->n, (unsigned long long)total);
+    }
+    hl_log("exe: mod %s (%s), %llu bytes; stub %llu, mod %llu, data %llu, index %llu (%s, %d files)", s->tr.mod_version,
+           s->tr.mod_name, (unsigned long long)s->exe_size, (unsigned long long)s->tr.mod_off,
+           (unsigned long long)s->tr.mod_size, (unsigned long long)s->tr.data_size,
+           (unsigned long long)s->tr.index_size, s->tr.label, s->n);
     return 1;
 }
 
-/* ------------------------------------------------------ unpacking --- */
-
-typedef struct {
-    binfile *b;
-    const wchar_t *dir;
-    const int *todo;
-    int ntodo;
-    volatile LONG next, done, bad;
-} unpack_job;
-
-static void entry_target(const wchar_t *dir, const hlrpk_entry *e, wchar_t *out)
+static void close_self(selfinfo *s)
 {
-    wchar_t rel[HLRPK_MAX_PATH + 1];
-    MultiByteToWideChar(CP_UTF8, 0, e->path, -1, rel, HLRPK_MAX_PATH + 1);
-    _snwprintf(out, MAX_PATH, L"%ls\\%ls", dir, rel);
-    out[MAX_PATH - 1] = 0;
+    if (s->f != INVALID_HANDLE_VALUE) CloseHandle(s->f);
+    s->f = INVALID_HANDLE_VALUE;
+    free(s->idx);
+    free(s->e);
+    s->idx = NULL;
+    s->e = NULL;
 }
 
-static void make_parent(wchar_t *path)
+static unsigned char *read_self_part(const selfinfo *s, uint64_t off, uint64_t len)
 {
-    wchar_t *p = wcsrchr(path, L'\\');
-    if (!p) return;
-    *p = 0;
-    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) hl_mkdirs(path);
-    *p = L'\\';
+    unsigned char *b = (unsigned char *)malloc((size_t)len + 1);
+    if (b && !read_at(s->f, off, b, (DWORD)len)) { free(b); b = NULL; }
+    return b;
 }
 
-static DWORD WINAPI unpack_worker(LPVOID arg)
+static int extract_entry_to_file(const selfinfo *s, int i, const wchar_t *dst)
 {
-    unpack_job *j = (unpack_job *)arg;
-    DECOMPRESSOR_HANDLE dh[3] = { 0 };
-    HANDLE f = ReOpenFile(j->b->f, GENERIC_READ, FILE_SHARE_READ, FILE_FLAG_SEQUENTIAL_SCAN);
-    if (f == INVALID_HANDLE_VALUE) f = j->b->f;
-    for (;;) {
-        LONG k = InterlockedIncrement(&j->next) - 1;
-        const hlrpk_entry *e;
-        unsigned char *c = NULL, *u = NULL;
-        wchar_t dst[MAX_PATH];
-        char hex[65];
-        int ok = 0;
-        if (k >= j->ntodo) break;
-        e = &j->b->e[j->todo[k]];
-        c = (unsigned char *)malloc((size_t)e->csize + 1);
-        if (c && read_at(f, j->b->base + e->offset, c, (DWORD)e->csize)) {
-            if (e->method == HLRPK_STORE) {
-                u = c;
-                c = NULL;
-                ok = 1;
-            } else {
-                SIZE_T got = 0;
-                DWORD alg = e->method == HLRPK_LZMS ? COMPRESS_ALGORITHM_LZMS : COMPRESS_ALGORITHM_XPRESS_HUFF;
-                u = (unsigned char *)malloc((size_t)e->usize + 1);
-                if (u && (dh[e->method] || CreateDecompressor(alg, NULL, &dh[e->method])) &&
-                    Decompress(dh[e->method], c, (SIZE_T)e->csize, u, (SIZE_T)e->usize, &got) && got == e->usize)
-                    ok = 1;
-            }
-        }
-        if (ok) {
-            uint8_t sha[32];
-            int i;
-            ok = hl_sha256_hex(u, (size_t)e->usize, hex);
-            for (i = 0; ok && i < 32; i++) {
-                unsigned v;
-                sscanf(hex + 2 * i, "%2x", &v);
-                sha[i] = (uint8_t)v;
-            }
-            if (ok && memcmp(sha, e->sha, 32) != 0) { hl_log("unpack: SHA-256 mismatch for %s", e->path); ok = 0; }
-        }
-        if (ok) {
-            HANDLE o;
-            entry_target(j->dir, e, dst);
-            make_parent(dst);
-            SetFileAttributesW(dst, FILE_ATTRIBUTE_NORMAL);
-            o = CreateFileW(dst, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-            if (o == INVALID_HANDLE_VALUE) { hl_log("unpack: cannot create %s (%lu)", hl_u8(dst), GetLastError()); ok = 0; }
-            else {
-                FILETIME ft;
-                ft.dwLowDateTime = (DWORD)e->mtime;
-                ft.dwHighDateTime = (DWORD)(e->mtime >> 32);
-                ok = write_all(o, u, (size_t)e->usize);
-                if (e->mtime) SetFileTime(o, NULL, NULL, &ft);
-                CloseHandle(o);
-                if (!ok) hl_log("unpack: write failed for %s (disk full?)", hl_u8(dst));
-            }
-        } else {
-            hl_log("unpack: cannot unpack %s", e->path);
-        }
-        free(c);
-        free(u);
-        if (!ok) InterlockedIncrement(&j->bad);
-        InterlockedIncrement(&j->done);
+    HANDLE o;
+    unsigned char *buf;
+    uint64_t off = 0;
+    int ok = 1;
+    wchar_t dir[MAX_PATH];
+    wchar_t *slash;
+    wcsncpy(dir, dst, MAX_PATH - 1);
+    dir[MAX_PATH - 1] = 0;
+    slash = wcsrchr(dir, L'\\');
+    if (slash) { *slash = 0; hl_mkdirs(dir); *slash = L'\\'; }
+    SetFileAttributesW(dst, FILE_ATTRIBUTE_NORMAL);
+    o = CreateFileW(dst, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (o == INVALID_HANDLE_VALUE) return 0;
+    buf = (unsigned char *)malloc(1u << 20);
+    if (!buf) { CloseHandle(o); return 0; }
+    while (ok && off < s->e[i].size) {
+        DWORD k = (DWORD)((s->e[i].size - off) > (1u << 20) ? (1u << 20) : (s->e[i].size - off));
+        ok = read_entry(s, i, off, buf, k) && write_all(o, buf, k);
+        off += k;
     }
-    if (dh[1]) CloseDecompressor(dh[1]);
-    if (dh[2]) CloseDecompressor(dh[2]);
-    if (f != j->b->f) CloseHandle(f);
-    return 0;
-}
-
-static int unpack_entries(binfile *b, const wchar_t *dir, const int *todo, int ntodo, int show)
-{
-    unpack_job j;
-    HANDLE th[8];
-    SYSTEM_INFO si;
-    int i, nt;
-    memset(&j, 0, sizeof j);
-    j.b = b;
-    j.dir = dir;
-    j.todo = todo;
-    j.ntodo = ntodo;
-    GetSystemInfo(&si);
-    nt = (int)si.dwNumberOfProcessors;
-    if (nt > 8) nt = 8;
-    if (nt < 1) nt = 1;
-    for (i = 0; i < nt; i++) th[i] = CreateThread(NULL, 0, unpack_worker, &j, 0, NULL);
-    while (WaitForMultipleObjects((DWORD)nt, th, TRUE, 200) == WAIT_TIMEOUT)
-        if (show) progress_set(ntodo ? (int)(j.done * 100 / ntodo) : 100);
-    for (i = 0; i < nt; i++) CloseHandle(th[i]);
-    return j.bad == 0;
-}
-
-static int marker_ok(const wchar_t *marker, const char *id)
-{
-    char *t = read_small(marker);
-    int ok = t && strncmp(t, id, 64) == 0;
-    free(t);
+    if (ok && s->e[i].mtime) {
+        FILETIME ft;
+        ft.dwLowDateTime = (DWORD)s->e[i].mtime;
+        ft.dwHighDateTime = (DWORD)(s->e[i].mtime >> 32);
+        SetFileTime(o, NULL, NULL, &ft);
+    }
+    free(buf);
+    CloseHandle(o);
+    if (!ok) DeleteFileW(dst);
     return ok;
 }
 
-/* Pakt de vanilla uit naar <mygames>\cache\game\<id16>\ (out). */
-static int ensure_game(binfile *b, const wchar_t *mygames, wchar_t out[MAX_PATH])
+/* ------------------------------------------------- loader subset unpack --- */
+
+static int has_ext_ci(const char *name, const char *ext)
 {
-    wchar_t base[MAX_PATH], marker[MAX_PATH];
-    char id16[17];
-    int *todo, n = 0, i, full;
-    DWORD t0 = GetTickCount();
-    hlrpk_short_id(b->h.content_id, id16);
-    _snwprintf(base, MAX_PATH, L"%ls\\cache\\game", mygames);
-    hl_mkdirs(base);
-    _snwprintf(out, MAX_PATH, L"%ls\\%hs", base, id16);
-    _snwprintf(marker, MAX_PATH, L"%ls\\%hs.ok", base, id16);
-    todo = (int *)malloc(sizeof(int) * (size_t)(b->n ? b->n : 1));
-    full = !marker_ok(marker, b->h.content_id);
-    for (i = 0; i < b->n; i++) {
-        wchar_t dst[MAX_PATH];
-        WIN32_FILE_ATTRIBUTE_DATA a;
-        entry_target(out, &b->e[i], dst);
-        if (wcslen(out) + strlen(b->e[i].path) + 2 >= MAX_PATH) {
-            fail_msg(L"Half-Life", L"The path to Documents\\My Games is too long for Half-Life:\n%ls", out);
-            return 0;
-        }
-        if (!full && GetFileAttributesExW(dst, GetFileExInfoStandard, &a) &&
-            (((uint64_t)a.nFileSizeHigh << 32) | a.nFileSizeLow) == b->e[i].usize)
-            continue;
-        todo[n++] = i;
-    }
-    if (n == 0) {
-        hl_log("game: reusing %s (%d files checked in %lu ms)", hl_u8(out), b->n, GetTickCount() - t0);
-        free(todo);
-        return 1;
-    }
-    if (full) {
-        DeleteFileW(marker);
-        hl_log("game: unpacking %d files to %s", n, hl_u8(out));
-        progress_open();
-    } else {
-        hl_log("game: %d file(s) missing or changed in %s; repairing them", n, hl_u8(out));
-    }
-    if (!unpack_entries(b, out, todo, n, full)) {
-        progress_close();
-        fail_msg(L"Half-Life", L"Could not unpack Half-Life to\n%ls\n\nIs the disk full? Details: %ls\\logs\\stub.log", out, mygames);
-        free(todo);
-        return 0;
-    }
-    progress_close();
-    free(todo);
-    write_file(marker, b->h.content_id, 64);
-    hl_log("game: %d file(s) unpacked in %lu ms", n, GetTickCount() - t0);
-    return 1;
+    size_t n = strlen(name), e = strlen(ext);
+    return n > e && _stricmp(name + n - e, ext) == 0;
 }
 
-/* Pakt de mod-zip (bytes, al SHA-gecontroleerd door de aanroeper) in de
- * vanillamap uit (hlmod\liblist.gam enz.) en zet een marker per sha. */
-static int ensure_mod(const unsigned char *zip, size_t len, const char *sha, const wchar_t *mygames, const wchar_t *vdir)
+/* What Windows / the engine needs on real disk before the VFS hooks can serve
+ * the rest: root-level files (hl.exe, renderer hw.dll/sw.dll, FileSystem_*.dll,
+ * vgui*, Steam/mss32/...), gldrv\ and every *.dll in the tree (client.dll,
+ * GameUI.dll, hl.dll, platform DLLs, addons). Everything else stays in the exe. */
+static int is_loader_file(const char *rel)
 {
-    wchar_t base[MAX_PATH], marker[MAX_PATH], zpath[MAX_PATH];
-    char id16[17], got[65];
-    hlrpk_short_id(sha, id16);
-    _snwprintf(base, MAX_PATH, L"%ls\\cache\\mod", mygames);
-    hl_mkdirs(base);
-    _snwprintf(marker, MAX_PATH, L"%ls\\%hs.ok", base, id16);
-    if (marker_ok(marker, sha)) {
-        hl_log("mod: %hs already applied", id16);
-        return 1;
+    if (!strchr(rel, '\\')) return 1;
+    if (_strnicmp(rel, "gldrv\\", 6) == 0) return 1;
+    if (has_ext_ci(rel, ".dll")) return 1;
+    return 0;
+}
+
+static int extract_loader(const selfinfo *s, const wchar_t *dir)
+{
+    int i, count = 0, bad = 0;
+    uint64_t bytes = 0;
+    DWORD t0 = GetTickCount();
+    for (i = 0; i < s->n; i++) {
+        wchar_t rel[HLCP_MAX_PATH + 1], dst[MAX_PATH];
+        if (!is_loader_file(s->e[i].path)) continue;
+        MultiByteToWideChar(CP_UTF8, 0, s->e[i].path, -1, rel, HLCP_MAX_PATH + 1);
+        _snwprintf(dst, MAX_PATH, L"%ls\\%ls", dir, rel);
+        dst[MAX_PATH - 1] = 0;
+        if (wcslen(dir) + strlen(s->e[i].path) + 2 >= MAX_PATH) {
+            fail_msg(L"Half-Life", L"The path to the temp folder is too long for Half-Life:\n%ls", dir);
+            return 0;
+        }
+        if (!extract_entry_to_file(s, i, dst)) {
+            hl_log("loader: cannot extract %s", s->e[i].path);
+            bad++;
+        } else {
+            count++;
+            bytes += s->e[i].size;
+        }
     }
+    hl_log("loader: %d files (%d failed), %llu bytes extracted to %s in %lu ms", count, bad,
+           (unsigned long long)bytes, hl_u8(dir), (unsigned long)GetTickCount() - t0);
+    return bad == 0;
+}
+
+/* Mod zip -> loader dir (hlmod\liblist.gam, autoexec.cfg, hlmod_hook.dll). */
+static int extract_mod(const unsigned char *zip, size_t len, const char *sha, const wchar_t *dir)
+{
+    char got[65];
+    wchar_t zpath[MAX_PATH];
     if (!hl_sha256_hex(zip, len, got) || strcmp(got, sha) != 0) {
         fail_msg(L"Half-Life", L"The mod part of Half-Life.exe is damaged (SHA-256 mismatch).");
         return 0;
     }
-    _snwprintf(zpath, MAX_PATH, L"%ls\\%hs.zip", base, id16);
-    if (!write_file(zpath, zip, len) || !hl_extract_zip(zpath, vdir)) {
+    _snwprintf(zpath, MAX_PATH, L"%ls\\mod.zip", dir);
+    if (!write_file(zpath, zip, len) || !hl_extract_zip(zpath, dir)) {
         DeleteFileW(zpath);
-        fail_msg(L"Half-Life", L"Could not unpack the mod part to\n%ls", vdir);
+        fail_msg(L"Half-Life", L"Could not unpack the mod part to\n%ls", dir);
         return 0;
     }
     DeleteFileW(zpath);
-    write_file(marker, sha, 64);
-    hl_log("mod: %s unpacked into %s", id16, hl_u8(vdir));
+    hl_log("mod: %s unpacked into %s", sha[0] ? sha : "?", hl_u8(dir));
+    return 1;
+}
+
+/* the engine's gamedll is not found under valve\dlls; old stub copied it into
+ * hlmod\dlls\hl.dll. Now from the archive into the temp loader dir. */
+static int link_server_dll(const selfinfo *s, const wchar_t *dir)
+{
+    int idx = find_entry(s, "valve\\dlls\\hl.dll");
+    wchar_t dst[MAX_PATH];
+    if (idx < 0) return 0;
+    _snwprintf(dst, MAX_PATH, L"%ls\\hlmod\\dlls\\hl.dll", dir);
+    if (file_exists(dst)) return 1;
+    if (!extract_entry_to_file(s, idx, dst)) { hl_log("mod: could not link hlmod/dlls/hl.dll"); return 0; }
+    hl_log("mod: valve\\dlls\\hl.dll linked into hlmod/dlls/hl.dll");
     return 1;
 }
 
@@ -535,7 +451,6 @@ typedef struct {
     size_t stub_len;
 } new_release;
 
-/* 1 = nieuwere release gedownload en gecontroleerd (r gevuld); 0 = niets te doen. */
 static int fetch_update(const char *cur_version, new_release *r)
 {
     char api[300], *test_base = NULL, envbuf[256], want[65], got[65], swant[65];
@@ -617,8 +532,9 @@ static int fetch_update(const char *cur_version, new_release *r)
     return 1;
 }
 
-/* Schrijft <self>.new = stub (nieuw of huidig) + nieuwe zip + vanilla-bin van de
- * huidige exe + trailer, en wisselt die in: draaiende exe -> .old. */
+/* Schrijft <self>.new = stub (nieuw of huidig) + nieuwe zip + raw data + index +
+ * trailer, en wisselt die in: draaiende exe -> .old. De vanilla-data en index
+ * blijven byte-voor-byte gelijk, alleen de offsets schuiven. */
 static int replace_self(const selfinfo *s, const new_release *r)
 {
     wchar_t nw[MAX_PATH], old[MAX_PATH];
@@ -626,8 +542,10 @@ static int replace_self(const selfinfo *s, const new_release *r)
     size_t stub_len = r->stub_len;
     hlcp_trailer t = s->tr;
     uint8_t tb[HLCP_TRAILER_SIZE];
-    HANDLE f, self;
+    HANDLE f, self = INVALID_HANDLE_VALUE;
+    unsigned char *buf = NULL;
     int ok = 0;
+    uint64_t off, new_size;
     _snwprintf(nw, MAX_PATH, L"%ls.new", s->self);
     _snwprintf(old, MAX_PATH, L"%ls.old", s->self);
     f = CreateFileW(nw, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -638,7 +556,8 @@ static int replace_self(const selfinfo *s, const new_release *r)
     }
     t.mod_off = stub_len;
     t.mod_size = r->zip_len;
-    t.bin_off = stub_len + r->zip_len;
+    t.data_off = stub_len + r->zip_len;
+    t.index_off = t.data_off + t.data_size;
     snprintf(t.mod_version, sizeof t.mod_version, "%s", r->version);
     snprintf(t.mod_name, sizeof t.mod_name, "%s", r->name);
     snprintf(t.mod_sha, sizeof t.mod_sha, "%s", r->sha);
@@ -646,13 +565,17 @@ static int replace_self(const selfinfo *s, const new_release *r)
     hlcp_trailer_write(tb, &t);
     ok = stub && write_all(f, stub, stub_len) && write_all(f, r->zip, r->zip_len);
     if (ok) {
-        unsigned char *buf = (unsigned char *)malloc(1u << 20);
-        uint64_t off = 0;
+        buf = (unsigned char *)malloc(1u << 20);
         self = CreateFileW(s->self, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
         ok = buf && self != INVALID_HANDLE_VALUE;
-        while (ok && off < s->tr.bin_size) {
-            DWORD n = s->tr.bin_size - off > (1u << 20) ? (1u << 20) : (DWORD)(s->tr.bin_size - off);
-            ok = read_at(self, s->tr.bin_off + off, buf, n) && write_all(f, buf, n);
+        for (off = 0; ok && off < s->tr.data_size; ) {
+            DWORD n = s->tr.data_size - off > (1u << 20) ? (1u << 20) : (DWORD)(s->tr.data_size - off);
+            ok = read_at(self, s->tr.data_off + off, buf, n) && write_all(f, buf, n);
+            off += n;
+        }
+        for (off = 0; ok && off < s->tr.index_size; ) {
+            DWORD n = s->tr.index_size - off > (1u << 20) ? (1u << 20) : (DWORD)(s->tr.index_size - off);
+            ok = read_at(self, s->tr.index_off + off, buf, n) && write_all(f, buf, n);
             off += n;
         }
         if (self != INVALID_HANDLE_VALUE) CloseHandle(self);
@@ -661,7 +584,14 @@ static int replace_self(const selfinfo *s, const new_release *r)
     if (ok) ok = write_all(f, tb, sizeof tb);
     CloseHandle(f);
     if (stub != r->stub) free(stub);
-    if (!ok) { hl_log("update: writing %s failed", hl_u8(nw)); DeleteFileW(nw); return 0; }
+    new_size = t.data_off + t.data_size + t.index_size + HLCP_TRAILER_SIZE;
+    if (ok) {
+        {
+            hlcp_trailer chk;
+            ok = hlcp_trailer_read(tb, new_size, &chk);
+        }
+    }
+    if (!ok) { hl_log("update: writing %ls failed", hl_u8(nw)); DeleteFileW(nw); return 0; }
     DeleteFileW(old);
     if (!MoveFileExW(s->self, old, MOVEFILE_REPLACE_EXISTING)) {
         hl_log("update: cannot rename the running exe (%lu)", GetLastError());
@@ -674,7 +604,7 @@ static int replace_self(const selfinfo *s, const new_release *r)
         DeleteFileW(nw);
         return 0;
     }
-    hl_log("update: %s replaced in place (mod %s%s); old exe is %s", hl_u8(s->self), r->version,
+    hl_log("update: %ls replaced in place (mod %s%s); old exe is %ls", hl_u8(s->self), r->version,
            r->stub ? " + new stub" : "", hl_u8(old));
     return 1;
 }
@@ -783,19 +713,28 @@ static unsigned char *read_bin_file(const wchar_t *path, size_t *len)
     return b;
 }
 
+static int temp_loader_dir(wchar_t out[MAX_PATH])
+{
+    wchar_t b[MAX_PATH];
+    DWORD n = GetTempPathW(MAX_PATH, b);
+    if (!n || n >= MAX_PATH) return 0;
+    _snwprintf(out, MAX_PATH, L"%lsHalf-Life-online", b);
+    out[MAX_PATH - 1] = 0;
+    return 1;
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 {
-    int argc = 0, i, no_update = 0, updated = 0, dry_run = 0, have_pending;
+    int argc = 0, i, no_update = 0, updated = 0, dry_run = 0, have_pending, verify = 0, extract_only = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     static wchar_t cmd[8192], pass[4096];
-    wchar_t mygames[MAX_PATH], vdir[MAX_PATH], old[MAX_PATH], env[8], hookpath[MAX_PATH], cfgfile[MAX_PATH], menufile[MAX_PATH];
+    wchar_t mygames[MAX_PATH], ldir[MAX_PATH], old[MAX_PATH], env[8], hookpath[MAX_PATH], cfgfile[MAX_PATH], menufile[MAX_PATH];
     int win_over = 0, xw = 0, xh = 0, quit_after = -1, mute = 0, nocap = 0;
     int cmode = 1, cw = 1280, ch = 720, fpm = 0;
     char label[64];
     wchar_t profile[32];
     profile[0] = 0;
     selfinfo s;
-    binfile b;
     pending_mod pend;
     new_release rel;
     const char *cur_version;
@@ -828,6 +767,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         }
         if (!wcscmp(argv[i], L"--no-update")) { no_update = 1; continue; }
         if (!wcscmp(argv[i], L"--dry-run")) { dry_run = 1; continue; }
+        if (!wcscmp(argv[i], L"--verify")) { verify = 1; continue; }
+        if (!wcscmp(argv[i], L"--extract-only")) { extract_only = 1; continue; }
         if (!wcscmp(argv[i], L"--")) {
             for (; i < argc; i++) append_arg(pass, 4096, argv[i]);
             break;
@@ -856,20 +797,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 
     _snwprintf(old, MAX_PATH, L"%ls.old", s.self);
     if (file_exists(old)) {
-        if (DeleteFileW(old)) hl_log("update: removed %s", hl_u8(old));
-        else hl_log("update: %s still in use, removed next time", hl_u8(old));
+        if (DeleteFileW(old)) hl_log("update: removed %ls", hl_u8(old));
+        else hl_log("update: %ls still in use, removed next time", hl_u8(old));
     }
 
-    if (!read_self(&s)) {
-        fail_msg(L"Half-Life", L"Half-Life.exe is damaged (no game data found at its end).\n\n%ls", s.self);
-        return EXIT_SELF;
-    }
-    hl_log("exe: mod %s (%s), %llu bytes; stub %llu, mod %llu, bin %llu (%s)", s.tr.mod_version, s.tr.mod_name,
-           (unsigned long long)s.exe_size, (unsigned long long)s.tr.mod_off, (unsigned long long)s.tr.mod_size,
-           (unsigned long long)s.tr.bin_size, s.tr.label);
-    if (!open_bin(&s, &b)) return EXIT_BAD_BIN;
+    if (!load_self(&s, verify)) return EXIT_BAD_BIN;
 
-    /* welk mod-deel: het ingebakken deel of een nieuwere uit cache\update\ */
     cur_version = s.tr.mod_version;
     have_pending = load_pending(mygames, &pend);
     if (have_pending) {
@@ -893,6 +826,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             if (pass[0]) { wcscat(re, L" "); wcscat(re, pass); }
             hl_log("update: restarting into the updated exe");
             hl_log_close();
+            close_self(&s);
             if (!run_wait(re, NULL, 0, NULL, &code, 0)) return EXIT_SELF;
             return (int)code;
         }
@@ -918,26 +852,43 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         if (!zip) { fail_msg(L"Half-Life", L"Cannot read the mod part of %ls", s.self); return EXIT_SELF; }
     }
 
-    if (!ensure_game(&b, mygames, vdir)) return EXIT_UNPACK;
-    CloseHandle(b.f);
-    if (!ensure_mod(zip, zip_len, zip_sha, mygames, vdir)) return EXIT_UNPACK;
+    /* temp loader dir: always start clean (also removes leftovers after a crash) */
+    if (!temp_loader_dir(ldir)) { fail_msg(L"Half-Life", L"Cannot find the temp folder."); return EXIT_SELF; }
+    if (dir_exists(ldir)) {
+        hl_log("loader: removing leftover %s from a previous run", hl_u8(ldir));
+        remove_dir(ldir);
+    }
+    CreateDirectoryW(ldir, NULL);
+    hl_mkdirs(ldir);
+    if (!extract_loader(&s, ldir)) { remove_dir(ldir); close_self(&s); return EXIT_UNPACK; }
+    if (!extract_mod(zip, zip_len, zip_sha, ldir)) { free(zip); remove_dir(ldir); close_self(&s); return EXIT_UNPACK; }
     free(zip);
+    zip = NULL;
+    link_server_dll(&s, ldir);
+    if (extract_only) {
+        hl_log("loader: --extract-only, not starting the game");
+        remove_dir(ldir);
+        close_self(&s);
+        return 0;
+    }
+
+    /* old persistent vanilla cache (v0.6 and earlier unpacked 6k files here): remove it */
     {
-        wchar_t s1[MAX_PATH], s2[MAX_PATH], dd[MAX_PATH];
-        _snwprintf(s1, MAX_PATH, L"%ls/valve/dlls/hl.dll", vdir);
-        _snwprintf(s2, MAX_PATH, L"%ls/hlmod/dlls/hl.dll", vdir);
-        if (!file_exists(s2) && file_exists(s1)) {
-            _snwprintf(dd, MAX_PATH, L"%ls/hlmod/dlls", vdir);
-            hl_mkdirs(dd);
-            if (CopyFileW(s1, s2, FALSE)) hl_log("mod: valve game dll linked into hlmod/dlls/hl.dll");
-            else hl_log("mod: could not copy hl.dll (%lu)", GetLastError());
+        wchar_t gc[MAX_PATH];
+        _snwprintf(gc, MAX_PATH, L"%ls\\cache\\game", mygames);
+        if (dir_exists(gc)) {
+            DWORD t0 = GetTickCount();
+            remove_dir(gc);
+            hl_log("cache: removed old unpacked vanilla cache %s in %lu ms", hl_u8(gc), (unsigned long)(GetTickCount() - t0));
         }
+        _snwprintf(gc, MAX_PATH, L"%ls\\cache\\mod", mygames);
+        if (dir_exists(gc)) remove_dir(gc);
     }
 
     cmd[0] = 0;
     {
         wchar_t exe[MAX_PATH];
-        _snwprintf(exe, MAX_PATH, L"%ls\\hl.exe", vdir);
+        _snwprintf(exe, MAX_PATH, L"%ls\\hl.exe", ldir);
         append_arg(cmd, 8192, exe);
     }
     append_arg(cmd, 8192, L"-game");
@@ -955,7 +906,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             static const char def[] = "mode=windowed width=0 height=0 fps_max=0";
             write_file(cfgfile, def, sizeof def - 1);
             ct = read_small(cfgfile);
-            hl_log("config: wrote default %s", hl_u8(cfgfile));
+            hl_log("config: wrote default %ls", hl_u8(cfgfile));
         }
         if (ct) {
             cmode = cfg_is(ct, "mode=", "fullscreen") ? 0 : (cfg_is(ct, "mode=", "borderless") ? 2 : 1);
@@ -995,8 +946,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     }
     if (g_test) { append_arg(cmd, 8192, L"-novid"); append_arg(cmd, 8192, L"-nojoy"); append_arg(cmd, 8192, L"-condebug"); }
     if (pass[0]) { wcscat(cmd, L" "); wcscat(cmd, pass); }
-    SetEnvironmentVariableW(L"HLMOD_HL_DIR", vdir);
-    SetEnvironmentVariableW(L"HLMOD_MOD_ROOT", vdir);
+    SetEnvironmentVariableW(L"HLMOD_HL_DIR", ldir);
+    SetEnvironmentVariableW(L"HLMOD_MOD_ROOT", ldir);
+    SetEnvironmentVariableW(L"HLMOD_VFS_EXE", s.self);
     SetEnvironmentVariableW(L"HLMOD_MYGAMES", mygames);
     SetEnvironmentVariableW(L"HLMOD_TEST", g_test ? L"1" : L"0");
     SetEnvironmentVariableW(L"HLMOD_NO_INPUT_CAPTURE", nocap ? L"1" : L"0");
@@ -1011,44 +963,48 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         SetEnvironmentVariableW(L"HLMOD_SCR_WIN", cmode == 0 ? L"0" : L"1");
         SetEnvironmentVariableW(L"HLMOD_BORDERLESS", cmode == 2 ? L"1" : L"0");
     }
+    /* version label in the menu: GameMenu.res comes from the archive now */
     {
-        wchar_t src[MAX_PATH], dir[MAX_PATH];
-        size_t ml = 0;
-        unsigned char *m;
-        _snwprintf(src, MAX_PATH, L"%ls/valve/resource/GameMenu.res", vdir);
-        m = read_bin_file(src, &ml);
-        if (m && ml > 0 && ml < 60000) {
-            char *out;
-            snprintf(label, 64, "mod v%s", s.tr.mod_version);
-            m[ml] = 0;
-            out = hl_gamemenu_add_version((const char *)m, label);
-            if (out) {
-                _snwprintf(dir, MAX_PATH, L"%ls/cache/menu", mygames);
-                hl_mkdirs(dir);
-                _snwprintf(menufile, MAX_PATH, L"%ls/GameMenu.res", dir);
-                if (write_file(menufile, out, strlen(out))) {
-                    SetEnvironmentVariableW(L"HLMOD_MENU_FILE", menufile);
-                    hl_log("menu: version label %s in %s", label, hl_u8(menufile));
-                } else hl_log("menu: could not write %s", hl_u8(menufile));
-                free(out);
-            } else hl_log("menu: no usable GameMenu.res in %s", hl_u8(src));
-        } else hl_log("menu: %s not found; no version label", hl_u8(src));
-        free(m);
+        int mi = find_entry(&s, "valve\\resource\\GameMenu.res");
+        if (mi >= 0 && s.e[mi].size > 0 && s.e[mi].size < 60000) {
+            unsigned char *m = (unsigned char *)malloc((size_t)s.e[mi].size + 1);
+            if (m && read_entry(&s, mi, 0, m, (DWORD)s.e[mi].size)) {
+                char *out;
+                wchar_t dir[MAX_PATH];
+                snprintf(label, 64, "mod v%s", s.tr.mod_version);
+                m[s.e[mi].size] = 0;
+                out = hl_gamemenu_add_version((const char *)m, label);
+                if (out) {
+                    _snwprintf(dir, MAX_PATH, L"%ls/cache/menu", mygames);
+                    hl_mkdirs(dir);
+                    _snwprintf(menufile, MAX_PATH, L"%ls/GameMenu.res", dir);
+                    if (write_file(menufile, out, strlen(out))) {
+                        SetEnvironmentVariableW(L"HLMOD_MENU_FILE", menufile);
+                        hl_log("menu: version label %s in %s", label, hl_u8(menufile));
+                    } else hl_log("menu: could not write %ls", hl_u8(menufile));
+                    free(out);
+                } else hl_log("menu: no usable GameMenu.res in archive");
+            } else hl_log("menu: could not read GameMenu.res from archive");
+            free(m);
+        } else hl_log("menu: GameMenu.res not found in archive; no version label");
     }
     hookpath[0] = 0;
-    _snwprintf(hookpath, MAX_PATH, L"%ls\\hlmod\\hlmod_hook.dll", vdir);
-    if (file_exists(hookpath)) hl_log("hook: %s", hl_u8(hookpath));
-    else { hl_log("hook: %s not found; no file/registry layer this run", hl_u8(hookpath)); hookpath[0] = 0; }
-    hl_log("starting: %s (in %s)", hl_u8(cmd), hl_u8(vdir));
+    _snwprintf(hookpath, MAX_PATH, L"%ls\\hlmod\\hlmod_hook.dll", ldir);
+    if (file_exists(hookpath)) hl_log("hook: %ls", hl_u8(hookpath));
+    else { hl_log("hook: %ls not found; no file/registry layer this run", hl_u8(hookpath)); hookpath[0] = 0; }
+    hl_log("starting: %s (in %s)", hl_u8(cmd), hl_u8(ldir));
     hl_log_close();
-    if (dry_run) return 0;
-    if (!run_wait(cmd, vdir, 0, hookpath, &code, g_test ? ((quit_after >= 0 ? quit_after : 300) * 1000) : 0)) {
+    close_self(&s);
+    if (dry_run) { remove_dir(ldir); return 0; }
+    if (!run_wait(cmd, ldir, 0, hookpath, &code, g_test ? ((quit_after >= 0 ? quit_after : 300) * 1000) : 0)) {
+        remove_dir(ldir);
         hl_log_open(mygames, L"stub", 0);
         fail_msg(L"Half-Life", L"Could not start Half-Life:\n%ls", cmd);
         return EXIT_SELF;
     }
+    remove_dir(ldir);
     hl_log_open(mygames, L"stub", 0);
-    hl_log("Half-Life exited with code %lu", code);
+    hl_log("Half-Life exited with code %lu; temp loader dir removed", code);
     hl_log_close();
     return (int)code;
 }

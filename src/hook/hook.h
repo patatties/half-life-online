@@ -26,6 +26,7 @@ int hl_vfs_hook_module(HMODULE m);
 /* Write guard for a module OUTSIDE the HL dir (Steam DLLs, ucrtbase): only writes
  * below the HL dir are redirected; test mode audits every write (logs\writes.log). */
 int hl_vfs_guard_module(HMODULE m);
+void *hl_vfs_override_proc(HMODULE mod, const char *name);
 
 /* Hooks hw.dll only (returns 0 for any other module). */
 
