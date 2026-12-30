@@ -3,12 +3,12 @@
  Does NOT make a release, tag or upload (releases are done by the release agent).
 
    .\build.ps1              dev build
-   .\build.ps1 -Release     release label
+   .\build.ps1 -Release     release label, our own programs signed
 
  Toolchain: llvm-mingw clang, target i686-w64-mingw32 (hl.exe is 32-bit).
  Default location C:\DEV\GamesDev\_tools\llvm-mingw, override with $env:HLMOD_LLVM.
 #>
-param([switch]$Release)
+param([switch]$Release, [string]$SignTool = 'C:\DEV\GamesDev\twofly\tools\sign.ps1')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -105,6 +105,15 @@ Run $cc ($common + @('-shared', '-static', '-s', '-o', (Join-Path $stage 'hlmod\
     @('-lpsapi', '-lgdi32', '-luser32') + $sys)
 Run $cc ($common + @('-static', '-s', '-o', (Join-Path $build 'hlrepack.exe'),
     "$root\src\repack\hlrepack.c") + $core + $sys)
+
+# ---- sign ------------------------------------------------------------------
+# Our own programs, before anything is packed or hashed: every byte written to them later breaks the signature.
+# A dev build is not signed.
+if ($Release) {
+    $own = @($stub, (Join-Path $stage 'hlmod\hlmod_hook.dll'))
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $SignTool @own
+    if ($LASTEXITCODE) { throw "signing failed or is not set up (exit $LASTEXITCODE): no release without signatures" }
+}
 
 # ---- stage + release files -------------------------------------------------
 Copy-Item "$root\game\hlmod\*" "$stage\hlmod" -Recurse

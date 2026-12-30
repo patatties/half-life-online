@@ -1,10 +1,15 @@
 /* Half-Life.exe - stub van de single-file VFS-repack (non-Steam Half-Life,
  * 2005, engine 1.1.2.0 / build 3266 / protocol 47, KingSOFT "Half-Life - Non Steam").
  *
- *   Half-Life.exe = [stub][mod zip][vanilla raw data][index][trailer 512]  (classic_format.h)
+ *   Half-Life.exe = this stub and nothing else, so its code signature stays valid
+ *   Half-Life.dat = [stub][mod zip][vanilla raw data][index][trailer 512]  (classic_format.h)
  *
- * De vanilla staat RUW in de exe; de VFS in hlmod_hook.dll leest alles rechtstreeks
- * uit de exe. Bij elke start:
+ * Up to 0.7.4 Half-Life.exe was that whole file. An updater of that time still writes it as the
+ * exe; the first start of the new stub gives the file the name Half-Life.dat and puts the stub in
+ * its place (move_data_out). Where that is not possible the game keeps starting from the big exe.
+ *
+ * De vanilla staat RUW in dat bestand; de VFS in hlmod_hook.dll leest alles er rechtstreeks
+ * uit. Bij elke start:
  *  1. trailer + index controleren (index-hash, grenzen, per bestand SHA-256);
  *  2. kijken of er een nieuwere release van patatties/half-life-online is (3 s):
  *     zip + checksums.txt + eventueel nieuwe stub downloaden, SHA-256 controleren en
@@ -178,7 +183,9 @@ static const wchar_t *base_name(const wchar_t *p)
 
 typedef struct {
     wchar_t self[MAX_PATH];
-    hlcp_trailer tr;
+    wchar_t dat[MAX_PATH]; /* the .dat next to the exe */
+    int in_exe;            /* the game data is still in the exe itself (up to 0.7.4) */
+    hlcp_trailer tr;       /* of the file that has the data: data_file() */
     uint64_t exe_size;
     HANDLE f;
     unsigned char *idx;
@@ -201,10 +208,29 @@ static int find_entry(const selfinfo *s, const char *rel)
     return -1;
 }
 
-static int load_self(selfinfo *s, int verify)
+static const wchar_t *data_file(const selfinfo *s) { return s->in_exe ? s->self : s->dat; }
+
+/* Opens a file that ends in a valid trailer. */
+static HANDLE open_data(const wchar_t *file, hlcp_trailer *t, uint64_t *size)
 {
     LARGE_INTEGER sz;
     uint8_t tb[HLCP_TRAILER_SIZE];
+    HANDLE f = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_FLAG_RANDOM_ACCESS, NULL);
+    if (f == INVALID_HANDLE_VALUE) return f;
+    if (GetFileSizeEx(f, &sz) && sz.QuadPart >= HLCP_TRAILER_SIZE &&
+        read_at(f, (uint64_t)sz.QuadPart - HLCP_TRAILER_SIZE, tb, sizeof tb) &&
+        hlcp_trailer_read(tb, (uint64_t)sz.QuadPart, t)) {
+        *size = (uint64_t)sz.QuadPart;
+        return f;
+    }
+    CloseHandle(f);
+    return INVALID_HANDLE_VALUE;
+}
+
+static int load_self(selfinfo *s, int verify)
+{
+    wchar_t *dot;
     uint32_t count = 0;
     size_t pos = HLCP_IDX_HDR_SIZE;
     int err = 0, i;
@@ -212,34 +238,49 @@ static int load_self(selfinfo *s, int verify)
     memset(s, 0, sizeof *s);
     s->f = INVALID_HANDLE_VALUE;
     GetModuleFileNameW(NULL, s->self, MAX_PATH);
-    s->f = CreateFileW(s->self, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-                       FILE_FLAG_RANDOM_ACCESS, NULL);
-    if (s->f == INVALID_HANDLE_VALUE) { fail_msg(L"Half-Life", L"Cannot read %ls", s->self); return 0; }
-    if (!GetFileSizeEx(s->f, &sz)) { fail_msg(L"Half-Life", L"Cannot read %ls", s->self); return 0; }
-    s->exe_size = (uint64_t)sz.QuadPart;
-    if (s->exe_size < HLCP_TRAILER_SIZE || !read_at(s->f, s->exe_size - HLCP_TRAILER_SIZE, tb, sizeof tb) ||
-        !hlcp_trailer_read(tb, s->exe_size, &s->tr)) {
-        fail_msg(L"Half-Life", L"Half-Life.exe is damaged or incomplete (no game data found).\n\n%ls", s->self);
-        return 0;
+    if (wcslen(s->self) + 16 >= MAX_PATH) { fail_msg(L"Half-Life", L"The path is too long:\n%ls", s->self); return 0; }
+    wcscpy(s->dat, s->self);
+    dot = wcsrchr(s->dat, L'.');
+    if (!dot || dot < base_name(s->dat)) dot = s->dat + wcslen(s->dat);
+    wcscpy(dot, L".dat");
+    /* The exe comes first: only an updater up to 0.7.4 (or a copy of such an exe) puts the data there, and then it
+     * is newer than a .dat that is still next to it. */
+    s->f = open_data(s->self, &s->tr, &s->exe_size);
+    s->in_exe = s->f != INVALID_HANDLE_VALUE;
+    if (!s->in_exe) {
+        if (!file_exists(s->dat)) { /* somebody renamed the exe */
+            wchar_t *b = (wchar_t *)base_name(s->dat);
+            if ((size_t)(b - s->dat) + 16 < MAX_PATH) wcscpy(b, L"Half-Life.dat");
+        }
+        if (!file_exists(s->dat)) {
+            fail_msg(L"Half-Life", L"The file with the game is missing:\n%ls\n\nHalf-Life.dat belongs next to "
+                     L"Half-Life.exe: keep the two together.", s->dat);
+            return 0;
+        }
+        s->f = open_data(s->dat, &s->tr, &s->exe_size);
+        if (s->f == INVALID_HANDLE_VALUE) {
+            fail_msg(L"Half-Life", L"The file with the game is damaged, incomplete or in use:\n%ls", s->dat);
+            return 0;
+        }
     }
-    if (s->tr.index_size > MAX_INDEX_BYTES) { fail_msg(L"Half-Life", L"Half-Life.exe is damaged (index too large)."); return 0; }
+    if (s->tr.index_size > MAX_INDEX_BYTES) { fail_msg(L"Half-Life", L"The game data is damaged (index too large)."); return 0; }
     s->idx_size = (size_t)s->tr.index_size;
     s->idx = (unsigned char *)malloc(s->idx_size);
     if (!s->idx || !read_at(s->f, s->tr.index_off, s->idx, (DWORD)s->idx_size)) {
-        fail_msg(L"Half-Life", L"Half-Life.exe is damaged (cannot read the file list).");
+        fail_msg(L"Half-Life", L"The game data is damaged (cannot read the file list).");
         return 0;
     }
     if (!hl_sha256_hex(s->idx, s->idx_size, hex) || strcmp(hex, s->tr.index_sha) != 0) {
-        fail_msg(L"Half-Life", L"Half-Life.exe is damaged (its file list does not match its hash).\n\n%ls", s->self);
+        fail_msg(L"Half-Life", L"The game data is damaged (its file list does not match its hash).\n\n%ls", s->self);
         return 0;
     }
-    if (!hlcp_idx_header_read(s->idx, &count)) { fail_msg(L"Half-Life", L"Half-Life.exe is damaged (bad index header)."); return 0; }
+    if (!hlcp_idx_header_read(s->idx, &count)) { fail_msg(L"Half-Life", L"The game data is damaged (bad index header)."); return 0; }
     s->e = (hlcp_entry *)calloc(count ? count : 1, sizeof *s->e);
     if (!s->e) return 0;
     while (s->n < (int)count && hlcp_entry_next(s->idx, s->idx_size, &pos, &s->e[s->n], s->tr.data_size, &err))
         s->n++;
     if (err || s->n != (int)count || pos != s->idx_size) {
-        fail_msg(L"Half-Life", L"Half-Life.exe is damaged (bad file entry %d).\n\n%ls", s->n, s->self);
+        fail_msg(L"Half-Life", L"The game data is damaged (bad file entry %d).\n\n%ls", s->n, s->self);
         return 0;
     }
     if (verify) {
@@ -249,7 +290,7 @@ static int load_self(selfinfo *s, int verify)
             if (!buf || !read_entry(s, i, 0, buf, (DWORD)s->e[i].size) ||
                 !hl_sha256_hex(buf, (size_t)s->e[i].size, hex)) {
                 free(buf);
-                fail_msg(L"Half-Life", L"Half-Life.exe is damaged (cannot read %hs).", s->e[i].path);
+                fail_msg(L"Half-Life", L"The game data is damaged (cannot read %hs).", s->e[i].path);
                 return 0;
             }
             {
@@ -262,7 +303,7 @@ static int load_self(selfinfo *s, int verify)
                 }
                 if (memcmp(sha, s->e[i].sha, 32) != 0) {
                     free(buf);
-                    fail_msg(L"Half-Life", L"Half-Life.exe is damaged (SHA-256 mismatch for %hs).", s->e[i].path);
+                    fail_msg(L"Half-Life", L"The game data is damaged (SHA-256 mismatch for %hs).", s->e[i].path);
                     return 0;
                 }
             }
@@ -271,7 +312,8 @@ static int load_self(selfinfo *s, int verify)
         }
         hl_log("verify: %d files, %llu bytes, all SHA-256 ok", s->n, (unsigned long long)total);
     }
-    hl_log("exe: mod %s (%s), %llu bytes; stub %llu, mod %llu, data %llu, index %llu (%s, %d files)", s->tr.mod_version,
+    hl_log("%s: mod %s (%s), %llu bytes; stub %llu, mod %llu, data %llu, index %llu (%s, %d files)",
+           hl_u8(base_name(data_file(s))), s->tr.mod_version,
            s->tr.mod_name, (unsigned long long)s->exe_size, (unsigned long long)s->tr.mod_off,
            (unsigned long long)s->tr.mod_size, (unsigned long long)s->tr.data_size,
            (unsigned long long)s->tr.index_size, s->tr.label, s->n);
@@ -411,6 +453,193 @@ static int link_server_dll(const selfinfo *s, const wchar_t *dir)
     return 1;
 }
 
+/* --------------------------------------------------------- own files --- */
+
+/* One start at a time changes the files next to the exe. NULL = another one is busy. */
+static HANDLE lock_files(const selfinfo *s, DWORD ms)
+{
+    wchar_t name[64];
+    unsigned h = 2166136261u;
+    const wchar_t *c;
+    HANDLE m;
+    DWORD r;
+    for (c = s->self; *c; c++) h = (h ^ (unsigned)towlower(*c)) * 16777619u;
+    _snwprintf(name, 64, L"Local\\hlmod_files_%08x", h);
+    m = CreateMutexW(NULL, FALSE, name);
+    if (!m) return NULL;
+    r = WaitForSingleObject(m, ms);
+    if (r == WAIT_OBJECT_0 || r == WAIT_ABANDONED) return m;
+    CloseHandle(m);
+    return NULL;
+}
+static void unlock_files(HANDLE m)
+{
+    ReleaseMutex(m);
+    CloseHandle(m);
+}
+
+/* A sync client or virus scanner can hold a file that was just written for a moment: try for about 2 seconds. */
+static int rename_over(const wchar_t *from, const wchar_t *to)
+{
+    int i;
+    for (i = 0;; i++) {
+        DWORD e;
+        if (MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING)) return 1;
+        e = GetLastError();
+        if (i == 9 || (e != ERROR_ACCESS_DENIED && e != ERROR_SHARING_VIOLATION && e != ERROR_LOCK_VIOLATION)) {
+            hl_log("files: cannot rename %s", hl_u8(from));
+            hl_log("files:   to %s (%lu)", hl_u8(to), e);
+            return 0;
+        }
+        Sleep(50 + 30 * i);
+    }
+}
+
+/* Is the open file f the file with this name? */
+static int same_file(HANDLE f, const wchar_t *path)
+{
+    BY_HANDLE_FILE_INFORMATION a, b;
+    int ok;
+    HANDLE g = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (g == INVALID_HANDLE_VALUE) return 0;
+    ok = GetFileInformationByHandle(f, &a) && GetFileInformationByHandle(g, &b) &&
+         a.dwVolumeSerialNumber == b.dwVolumeSerialNumber && a.nFileIndexHigh == b.nFileIndexHigh &&
+         a.nFileIndexLow == b.nFileIndexLow;
+    CloseHandle(g);
+    return ok;
+}
+
+/* Writes a small new file (a stub), on the disk for real, and reads it back. */
+static int write_new(const wchar_t *path, const unsigned char *p, size_t n)
+{
+    unsigned char *back = (unsigned char *)malloc(n + 1);
+    HANDLE f = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD e = GetLastError();
+    int ok = f != INVALID_HANDLE_VALUE;
+    if (ok) {
+        ok = back && write_all(f, p, n) && FlushFileBuffers(f) && read_at(f, 0, back, (DWORD)n) && memcmp(back, p, n) == 0;
+        if (!ok) e = GetLastError();
+        CloseHandle(f);
+        if (!ok) DeleteFileW(path);
+    }
+    free(back);
+    if (!ok) hl_log("files: cannot write %s (%lu)", hl_u8(path), e);
+    return ok;
+}
+
+/* The running exe can get another name but cannot be deleted, and the start before an update still runs while it
+ * waits for the new one: so there are a few names for it. */
+#define OLD_NAMES 4
+static void old_name(const wchar_t *exe, int i, wchar_t out[MAX_PATH])
+{
+    if (i) _snwprintf(out, MAX_PATH, L"%ls.old%d", exe, i);
+    else _snwprintf(out, MAX_PATH, L"%ls.old", exe);
+    out[MAX_PATH - 1] = 0;
+}
+
+/* Removes what an update left behind. */
+static void clean_up(const selfinfo *s)
+{
+    wchar_t p[MAX_PATH];
+    int i;
+    HANDLE m = lock_files(s, 0);
+    if (!m) return;
+    for (i = 0; i < OLD_NAMES; i++) {
+        old_name(s->self, i, p);
+        if (!file_exists(p)) continue;
+        if (DeleteFileW(p)) hl_log("update: removed %s", hl_u8(p));
+        else hl_log("update: %s still in use, removed next time", hl_u8(p));
+    }
+    _snwprintf(p, MAX_PATH, L"%ls.new", s->self);
+    DeleteFileW(p);
+    _snwprintf(p, MAX_PATH, L"%ls.new", s->dat);
+    DeleteFileW(p);
+    unlock_files(m);
+}
+
+/* nw becomes the exe; the running one keeps the name that comes back in old. Windows replaces the name of a running
+ * exe in one step as soon as the file has a second name, so there is an exe at every moment. A disk without hard
+ * links (exFAT) gets two renames, as before. */
+static int swap_exe(const wchar_t *exe, const wchar_t *nw, wchar_t old[MAX_PATH])
+{
+    int i;
+    for (i = 0; i < OLD_NAMES; i++) {
+        old_name(exe, i, old);
+        if (DeleteFileW(old) || GetLastError() == ERROR_FILE_NOT_FOUND) break;
+    }
+    if (i == OLD_NAMES) { hl_log("update: all names for the old exe are in use"); return 0; }
+    if (CreateHardLinkW(old, exe, NULL)) {
+        if (rename_over(nw, exe)) return 1;
+        DeleteFileW(old);
+        return 0;
+    }
+    if (!rename_over(exe, old)) return 0;
+    if (rename_over(nw, exe)) return 1;
+    rename_over(old, exe);
+    return 0;
+}
+
+/* An updater up to 0.7.4 writes [new stub][game data] as the exe, and data behind a signature makes it worthless.
+ * So at its first start the new stub sees data behind itself. Then
+ *   1. the stub alone goes to <exe>.new: byte for byte the file of the release;
+ *   2. the big file gets <name>.dat as its second name: no copy, no extra space, all offsets stay right;
+ *   3. <exe>.new takes the name of the exe, in one step; the big file is only the .dat from then on.
+ * Stopped after 1 or 2, the exe is still the big file and the next start does it again. Not possible (read-only
+ * folder, a disk without hard links, a .dat of somebody else): the game starts from the big exe, as it always did. */
+static void move_data_out(selfinfo *s)
+{
+    wchar_t nexe[MAX_PATH], ndat[MAX_PATH];
+    unsigned char *stub;
+    HANDLE m;
+    int ok = 1;
+    if (!s->in_exe) return;
+    m = lock_files(s, 10000);
+    if (!m) { hl_log("files: another start is busy; the game data stays in the exe for now"); return; }
+    if (!same_file(s->f, s->self)) { /* another start did it while this one was waiting */
+        if (same_file(s->f, s->dat)) s->in_exe = 0;
+        unlock_files(m);
+        return;
+    }
+    _snwprintf(nexe, MAX_PATH, L"%ls.new", s->self);
+    _snwprintf(ndat, MAX_PATH, L"%ls.new", s->dat);
+    if (GetFileAttributesW(s->dat) != INVALID_FILE_ATTRIBUTES && !same_file(s->f, s->dat)) {
+        hlcp_trailer t;
+        uint64_t n;
+        HANDLE f = open_data(s->dat, &t, &n);
+        if (f == INVALID_HANDLE_VALUE) {
+            hl_log("files: %s is not a file of this game and stays as it is", hl_u8(s->dat));
+            ok = 0;
+        } else CloseHandle(f);
+    }
+    if (ok) {
+        stub = read_self_part(s, 0, s->tr.mod_off);
+        ok = stub && write_new(nexe, stub, (size_t)s->tr.mod_off);
+        free(stub);
+    }
+    if (ok && !same_file(s->f, s->dat)) {
+        DeleteFileW(ndat);
+        if (!CreateHardLinkW(ndat, s->self, NULL)) {
+            hl_log("files: no second name for the exe here (%lu)", GetLastError());
+            ok = 0;
+        } else ok = rename_over(ndat, s->dat);
+        if (!ok) DeleteFileW(ndat);
+    }
+    /* never let go of the big exe before the .dat is that very file */
+    if (ok && same_file(s->f, s->dat)) {
+        ok = rename_over(nexe, s->self);
+        if (!ok && same_file(s->f, s->self)) DeleteFileW(s->dat);
+    } else ok = 0;
+    if (ok) {
+        s->in_exe = 0;
+        hl_log("files: the game data is now %s; the exe is the released starter again (%llu bytes)", hl_u8(s->dat),
+               (unsigned long long)s->tr.mod_off);
+    } else {
+        DeleteFileW(nexe);
+        hl_log("files: the game data stays in the exe for now");
+    }
+    unlock_files(m);
+}
+
 /* ------------------------------------------------------------ update --- */
 
 /* Nieuwere mod, bewaard in cache\update\ omdat de exe-map alleen-lezen is. */
@@ -446,8 +675,8 @@ static int url_allowed(const char *url, const char *test_base)
 /* A downloaded stub replaces the running exe and is started next, so it must
  * be a real PE image. MZ + a minimum size is not enough: check the DOS header
  * pointer, the PE\0\0 signature, the COFF header and the optional header
- * (magic + section table bounds). Anything else is rejected and the current
- * stub is kept (the mod part still updates). */
+ * (magic + section table bounds). Anything else is rejected, and with it the
+ * whole update. */
 static int valid_stub_pe(const unsigned char *b, size_t n)
 {
     uint32_t pe_off, opt_size;
@@ -552,19 +781,22 @@ static int fetch_update(const char *cur_version, new_release *r)
         if (!hl_checksums_find((const char *)sums, rel.stub_name, swant) ||
             hl_http_get(rel.stub_url, DL_TIMEOUT_MS, 0, MAX_STUB_BYTES, &r->stub, &r->stub_len) != 200 ||
             !hl_sha256_hex(r->stub, r->stub_len, got) || strcmp(got, swant) != 0) {
-            hl_log("update: new stub %s missing from checksums.txt, not downloaded or bad hash - keeping the current stub",
+            hl_log("update: new stub %s missing from checksums.txt, not downloaded or bad hash - NOT installing",
                    rel.stub_name);
             bad = 1;
         } else if (!valid_stub_pe(r->stub, r->stub_len)) {
-            hl_log("update: new stub %s is not a valid PE file - keeping the current stub", rel.stub_name);
+            hl_log("update: new stub %s is not a valid PE file - NOT installing", rel.stub_name);
             bad = 1;
         } else {
             hl_log("update: SHA-256 ok for %s", rel.stub_name);
         }
         if (bad) {
+            /* The version is in the game data: with only the mod renewed this stub would never be asked for again. */
             free(r->stub);
-            r->stub = NULL;
-            r->stub_len = 0;
+            free(r->zip);
+            free(sums);
+            memset(r, 0, sizeof *r);
+            return 0;
         }
     }
     free(sums);
@@ -574,22 +806,18 @@ static int fetch_update(const char *cur_version, new_release *r)
     return 1;
 }
 
-/* Schrijft <self>.new = stub (nieuw of huidig) + nieuwe zip + raw data + index +
- * trailer, en wisselt die in: draaiende exe -> .old. De vanilla-data en index
- * blijven byte-voor-byte gelijk, alleen de offsets schuiven. */
-static int replace_self(const selfinfo *s, const new_release *r)
+/* Writes <file>.new = stub (new or current) + new zip + raw data + index + trailer; the raw data and the index stay
+ * byte for byte the same, only their offsets move. */
+static int write_new_data(const selfinfo *s, const new_release *r, const wchar_t *nw)
 {
-    wchar_t nw[MAX_PATH], old[MAX_PATH];
     unsigned char *stub = r->stub;
     size_t stub_len = r->stub_len;
-    hlcp_trailer t = s->tr;
+    hlcp_trailer t = s->tr, chk;
     uint8_t tb[HLCP_TRAILER_SIZE];
-    HANDLE f, self = INVALID_HANDLE_VALUE;
-    unsigned char *buf = NULL;
-    int ok = 0;
-    uint64_t off, new_size;
-    _snwprintf(nw, MAX_PATH, L"%ls.new", s->self);
-    _snwprintf(old, MAX_PATH, L"%ls.old", s->self);
+    unsigned char *buf;
+    HANDLE f;
+    int ok;
+    uint64_t off, part = s->tr.data_size + s->tr.index_size; /* one piece: the index follows the data */
     f = CreateFileW(nw, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) { hl_log("update: cannot write next to the exe (%lu)", GetLastError()); return 0; }
     if (!stub) {
@@ -605,50 +833,63 @@ static int replace_self(const selfinfo *s, const new_release *r)
     snprintf(t.mod_sha, sizeof t.mod_sha, "%s", r->sha);
     snprintf(t.version, sizeof t.version, "%s", r->version);
     hlcp_trailer_write(tb, &t);
-    ok = stub && write_all(f, stub, stub_len) && write_all(f, r->zip, r->zip_len);
-    if (ok) {
-        buf = (unsigned char *)malloc(1u << 20);
-        self = CreateFileW(s->self, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
-        ok = buf && self != INVALID_HANDLE_VALUE;
-        for (off = 0; ok && off < s->tr.data_size; ) {
-            DWORD n = s->tr.data_size - off > (1u << 20) ? (1u << 20) : (DWORD)(s->tr.data_size - off);
-            ok = read_at(self, s->tr.data_off + off, buf, n) && write_all(f, buf, n);
-            off += n;
-        }
-        for (off = 0; ok && off < s->tr.index_size; ) {
-            DWORD n = s->tr.index_size - off > (1u << 20) ? (1u << 20) : (DWORD)(s->tr.index_size - off);
-            ok = read_at(self, s->tr.index_off + off, buf, n) && write_all(f, buf, n);
-            off += n;
-        }
-        if (self != INVALID_HANDLE_VALUE) CloseHandle(self);
-        free(buf);
+    buf = (unsigned char *)malloc(1u << 20);
+    ok = buf && stub && hlcp_trailer_read(tb, t.index_off + t.index_size + HLCP_TRAILER_SIZE, &chk) &&
+         write_all(f, stub, stub_len) && write_all(f, r->zip, r->zip_len);
+    for (off = 0; ok && off < part; ) {
+        DWORD n = part - off > (1u << 20) ? (1u << 20) : (DWORD)(part - off);
+        ok = read_at(s->f, s->tr.data_off + off, buf, n) && write_all(f, buf, n);
+        off += n;
     }
-    if (ok) ok = write_all(f, tb, sizeof tb);
+    ok = ok && write_all(f, tb, sizeof tb) && FlushFileBuffers(f);
     CloseHandle(f);
+    free(buf);
     if (stub != r->stub) free(stub);
-    new_size = t.data_off + t.data_size + t.index_size + HLCP_TRAILER_SIZE;
-    if (ok) {
-        {
-            hlcp_trailer chk;
-            ok = hlcp_trailer_read(tb, new_size, &chk);
+    if (!ok) { hl_log("update: writing %s failed", hl_u8(nw)); DeleteFileW(nw); }
+    return ok;
+}
+
+/* Installs a release. The game data in a .dat: a new .dat, and the stub of the release becomes the exe as it is,
+ * because it is signed. The exe goes first and the .dat last, for that carries the version: cut off in between, the
+ * new exe finds the old .dat and updates once more. The data still in the exe: one new big exe, as before. */
+static int replace_self(selfinfo *s, const new_release *r)
+{
+    wchar_t nexe[MAX_PATH], ndat[MAX_PATH], old[MAX_PATH];
+    int ok, swapped = 0;
+    HANDLE m = lock_files(s, 10000);
+    if (!m) { hl_log("update: another start is busy; not installed"); return 0; }
+    old[0] = 0;
+    if (!same_file(s->f, data_file(s))) {
+        hl_log("update: another start changed the files; not installed");
+        unlock_files(m);
+        return 0;
+    }
+    _snwprintf(nexe, MAX_PATH, L"%ls.new", s->self);
+    _snwprintf(ndat, MAX_PATH, L"%ls.new", s->dat);
+    if (s->in_exe) {
+        ok = write_new_data(s, r, nexe);
+        ok = ok && (swapped = swap_exe(s->self, nexe, old));
+    } else {
+        ok = write_new_data(s, r, ndat) && (!r->stub || write_new(nexe, r->stub, r->stub_len));
+        if (ok && r->stub) ok = swapped = swap_exe(s->self, nexe, old);
+        if (ok) {
+            CloseHandle(s->f); /* our own hold on the .dat */
+            s->f = INVALID_HANDLE_VALUE;
+            ok = rename_over(ndat, s->dat);
+            if (!ok) {
+                hlcp_trailer t;
+                if (swapped) rename_over(old, s->self);
+                s->f = open_data(s->dat, &t, &s->exe_size);
+            }
         }
     }
-    if (!ok) { hl_log("update: writing %s failed", hl_u8(nw)); DeleteFileW(nw); return 0; }
-    DeleteFileW(old);
-    if (!MoveFileExW(s->self, old, MOVEFILE_REPLACE_EXISTING)) {
-        hl_log("update: cannot rename the running exe (%lu)", GetLastError());
-        DeleteFileW(nw);
-        return 0;
-    }
-    if (!MoveFileExW(nw, s->self, 0)) {
-        hl_log("update: cannot put the new exe in place (%lu); restoring", GetLastError());
-        MoveFileExW(old, s->self, 0);
-        DeleteFileW(nw);
-        return 0;
-    }
-    hl_log("update: %s replaced in place (mod %s%s); old exe is %s", hl_u8(s->self), r->version,
-           r->stub ? " + new stub" : "", hl_u8(old));
-    return 1;
+    if (!ok) {
+        DeleteFileW(nexe);
+        DeleteFileW(ndat);
+        hl_log("update: not installed, the current files stay");
+    } else hl_log("update: mod %s installed%s in %s", r->version, r->stub ? " with a new exe" : "", hl_u8(data_file(s)));
+    unlock_files(m);
+    return ok;
 }
 
 static int keep_pending(const wchar_t *mygames, const new_release *r, const char *exe_version, pending_mod *p)
@@ -820,7 +1061,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     int argc = 0, i, no_update = 0, updated = 0, dry_run = 0, have_pending, verify = 0, extract_only = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     static wchar_t cmd[8192], pass[4096];
-    wchar_t mygames[MAX_PATH], ldir[MAX_PATH], old[MAX_PATH], env[8], hookpath[MAX_PATH], cfgfile[MAX_PATH], menufile[MAX_PATH];
+    wchar_t mygames[MAX_PATH], ldir[MAX_PATH], env[8], hookpath[MAX_PATH], cfgfile[MAX_PATH], menufile[MAX_PATH];
     int win_over = 0, xw = 0, xh = 0, quit_after = -1, mute = 0, nocap = 0;
     int cmode = 1, cw = 1280, ch = 720, fpm = 0;
     char label[64];
@@ -887,13 +1128,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     GetModuleFileNameW(NULL, s.self, MAX_PATH);
     hl_log("Half-Life stub starting: %s%s", hl_u8(s.self), g_test ? " (test mode)" : "");
 
-    _snwprintf(old, MAX_PATH, L"%ls.old", s.self);
-    if (file_exists(old)) {
-        if (DeleteFileW(old)) hl_log("update: removed %s", hl_u8(old));
-        else hl_log("update: %s still in use, removed next time", hl_u8(old));
-    }
-
     if (!load_self(&s, verify)) return EXIT_BAD_BIN;
+    clean_up(&s);
+    move_data_out(&s);
 
     strcpy(cur_version, s.tr.mod_version);
     have_pending = load_pending(mygames, &pend);
@@ -945,7 +1182,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         zip = read_self_part(&s, s.tr.mod_off, s.tr.mod_size);
         zip_len = (size_t)s.tr.mod_size;
         strcpy(zip_sha, s.tr.mod_sha);
-        if (!zip) { fail_msg(L"Half-Life", L"Cannot read the mod part of %ls", s.self); return EXIT_SELF; }
+        if (!zip) { fail_msg(L"Half-Life", L"Cannot read the mod part of %ls", data_file(&s)); return EXIT_SELF; }
     }
 
     /* temp loader dir: always start clean (also removes leftovers after a crash) */
@@ -1044,7 +1281,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     if (pass[0]) { wcscat(cmd, L" "); wcscat(cmd, pass); }
     SetEnvironmentVariableW(L"HLMOD_HL_DIR", ldir);
     SetEnvironmentVariableW(L"HLMOD_MOD_ROOT", ldir);
-    SetEnvironmentVariableW(L"HLMOD_VFS_EXE", s.self);
+    SetEnvironmentVariableW(L"HLMOD_VFS_EXE", data_file(&s));
     SetEnvironmentVariableW(L"HLMOD_MYGAMES", mygames);
     SetEnvironmentVariableW(L"HLMOD_TEST", g_test ? L"1" : L"0");
     SetEnvironmentVariableW(L"HLMOD_NO_INPUT_CAPTURE", nocap ? L"1" : L"0");

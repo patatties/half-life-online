@@ -3,7 +3,7 @@
 Mod voor de non-Steam Half-Life (KingSOFT "Half-Life - Non Steam", 2006): engine 1.1.2.0,
 build 3266, protocol 47. Geen Steam nodig.
 
-**Status: fase 7 (0.7.4) — VFS-repack, geen uitpakken meer.** Eén `Half-Life.exe` met de hele
+**Status: fase 7 (0.7.5) — VFS-repack, geen uitpakken meer.** Eén `Half-Life.exe` met de hele
 game erin: stub + mod-zip + **ruwe vanilla-data** + index + trailer. Wat er werkt:
 
 - bij start: self-update via de GitHub-releases van deze repo (zip + stub, SHA-256 tegen
@@ -22,7 +22,7 @@ game erin: stub + mod-zip + **ruwe vanilla-data** + index + trailer. Wat er werk
 - opslaglaag: alle writes onder de game-map gaan naar `My Games\Half-Life/{config,saves,logs,cache}`
   (o.a. `config.cfg`, `SAVE\*`, logs, `platform\config`, qconsole), het register
   `HKCU\Software\Valve\Half-Life` gaat naar `config\registry.hiv` (met de ValveKey);
-- versielabel klein in het hoofdmenu (`mod v0.7.4`, ook de effectieve versie als de mod uit de
+- versielabel klein in het hoofdmenu (`mod v0.7.5`, ook de effectieve versie als de mod uit de
   alleen-lezen-cache draait), via een aangepaste `GameMenu.res`;
 - venster: `config/launcher.ini` (`mode=windowed|fullscreen|borderless`, `width=`, `height=`,
   `fps_max=`; ook 21:9/ultrawide zoals 3440x1440), of `--windowed/--fullscreen/--width N/--height N`;
@@ -73,8 +73,12 @@ Uitvoer in `..\work\build\out\`: `half-life-online-<versie>.zip`, `half-life-rep
   **dev-build** meegecompileerd (`.\build.ps1` zonder `-Release`, define `HLMOD_DEV_HOOKS`).
   Een `-Release`-stub/hook negeert de variabele en gebruikt altijd GitHub.
 - De stub accepteert een nieuwe stub alleen als het echt een PE-image is (MZ + `PE\0\0`,
-  geldige COFF/optional header en section-tabel); anders wordt alleen de mod bijgewerkt en
-  blijft de huidige stub staan.
+  geldige COFF/optional header en section-tabel); anders wordt de hele update geweigerd.
+- **0.7.5: signed.** `build.ps1 -Release` signs the stub and `hlmod_hook.dll` before packing. The installed
+  `Half-Life.exe` is the stub of the release, byte for byte; the game data is in `Half-Life.dat` next to it. An
+  updater up to 0.7.4 still writes the stub and the data as one exe; the first start of the new stub splits them by
+  a rename (`move_data_out` in `src/repack/stub.c`), without a copy or a download. Where that is not possible
+  (read-only folder, a disk without hard links) the game keeps starting from the one big exe.
 
 ## Licentie
 

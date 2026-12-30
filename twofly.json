@@ -2,7 +2,7 @@
   "id": "half-life",
   "title": "Half-Life",
   "type": "mod",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "requires_vanilla": {
     "files": ["hl.exe", "hw.dll", "FileSystem_Stdio.dll", "valve/liblist.gam"],
     "sha256": {
@@ -18,7 +18,7 @@
   "multiplayer": { "lan": true, "steam": false },
   "extensions": {
     "schema": 1,
-    "note": "Non-Steam mod (2005-build, build 3266, protocol 47). The game is delivered as one Half-Life.exe (repack); there is no separate launcher. Steam is not used.",
+    "note": "Non-Steam mod (2005-build, build 3266, protocol 47). The game is delivered as Half-Life.exe (signed starter) + Half-Life.dat (repack); there is no separate launcher. Steam is not used.",
     "launch": { "args": [], "args_test": ["--test", "--windowed", "--mute", "--no-input-capture"] },
     "requires": { "steam_running": false },
     "vanilla": { "label": "nonsteam-3266", "build": 3266, "protocol": 47 },

@@ -1,7 +1,8 @@
 /* hlcp v3: single-file repack voor de non-Steam Half-Life (2005, 1.1.2.0 /
  * build 3266 / protocol 47, KingSOFT "Half-Life - Non Steam").
  *
- *   Half-Life.exe = [stub PE][mod zip][vanilla raw data][index][trailer 512]
+ *   Half-Life.dat = [stub PE][mod zip][vanilla raw data][index][trailer 512]
+ *   Half-Life.exe = the stub PE alone, signed (up to 0.7.4: that whole file)
  *
  * De vanilla staat RUW (ongcomprimeerd, geen chunks) in de exe; elk bestand
  * ligt volledig in de data-sectie (offset t.o.v. data_off). De VFS in
