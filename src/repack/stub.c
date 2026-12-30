@@ -573,6 +573,8 @@ static void clean_up(const selfinfo *s)
     DeleteFileW(p);
     _snwprintf(p, MAX_PATH, L"%ls.new", s->dat);
     DeleteFileW(p);
+    _snwprintf(p, MAX_PATH, L"%ls.old", s->dat);
+    DeleteFileW(p);
     unlock_files(m);
 }
 
@@ -897,8 +899,14 @@ static int replace_self(selfinfo *s, const new_release *r)
         ok = write_new_data(s, r, ndat) && (!r->stub || write_new(nexe, r->stub, r->stub_len));
         if (ok && r->stub) ok = swapped = swap_exe(s->self, nexe, old);
         if (ok) {
+            wchar_t odat[MAX_PATH];
+            _snwprintf(odat, MAX_PATH, L"%ls.old", s->dat);
             let_go(s);
+            /* right after move_data_out this very program runs from the .dat: a second name lets go of that one too */
+            DeleteFileW(odat);
+            CreateHardLinkW(odat, s->dat, NULL);
             ok = rename_over(ndat, s->dat);
+            DeleteFileW(odat); /* still running: gone at the next start */
             if (!ok) {
                 if (swapped) rename_over(old, s->self);
                 hold_again(s);
