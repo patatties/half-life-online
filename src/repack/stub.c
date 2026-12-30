@@ -509,6 +509,25 @@ static int same_file(HANDLE f, const wchar_t *path)
     return ok;
 }
 
+/* Windows gives a name away only when nobody has the file open, so our own hold on the data must go for a moment. */
+static void let_go(selfinfo *s)
+{
+    CloseHandle(s->f);
+    s->f = INVALID_HANDLE_VALUE;
+}
+static int hold_again(selfinfo *s)
+{
+    hlcp_trailer t;
+    int i;
+    for (i = 0; i < 10; i++) {
+        s->f = open_data(data_file(s), &t, &s->exe_size);
+        if (s->f != INVALID_HANDLE_VALUE) return 1;
+        Sleep(50 + 30 * i);
+    }
+    hl_log("files: cannot open %s again (%lu)", hl_u8(data_file(s)), GetLastError());
+    return 0;
+}
+
 /* Writes a small new file (a stub), on the disk for real, and reads it back. */
 static int write_new(const wchar_t *path, const unsigned char *p, size_t n)
 {
@@ -626,11 +645,12 @@ static void move_data_out(selfinfo *s)
     }
     /* never let go of the big exe before the .dat is that very file */
     if (ok && same_file(s->f, s->dat)) {
+        let_go(s);
         ok = rename_over(nexe, s->self);
-        if (!ok && same_file(s->f, s->self)) DeleteFileW(s->dat);
+        s->in_exe = !ok;
+        if (hold_again(s) && !ok && same_file(s->f, s->dat)) DeleteFileW(s->dat); /* only its second name */
     } else ok = 0;
     if (ok) {
-        s->in_exe = 0;
         hl_log("files: the game data is now %s; the exe is the released starter again (%llu bytes)", hl_u8(s->dat),
                (unsigned long long)s->tr.mod_off);
     } else {
@@ -868,18 +888,20 @@ static int replace_self(selfinfo *s, const new_release *r)
     _snwprintf(ndat, MAX_PATH, L"%ls.new", s->dat);
     if (s->in_exe) {
         ok = write_new_data(s, r, nexe);
-        ok = ok && (swapped = swap_exe(s->self, nexe, old));
+        if (ok) {
+            let_go(s);
+            ok = swap_exe(s->self, nexe, old);
+            if (!ok) hold_again(s);
+        }
     } else {
         ok = write_new_data(s, r, ndat) && (!r->stub || write_new(nexe, r->stub, r->stub_len));
         if (ok && r->stub) ok = swapped = swap_exe(s->self, nexe, old);
         if (ok) {
-            CloseHandle(s->f); /* our own hold on the .dat */
-            s->f = INVALID_HANDLE_VALUE;
+            let_go(s);
             ok = rename_over(ndat, s->dat);
             if (!ok) {
-                hlcp_trailer t;
                 if (swapped) rename_over(old, s->self);
-                s->f = open_data(s->dat, &t, &s->exe_size);
+                hold_again(s);
             }
         }
     }
@@ -887,7 +909,7 @@ static int replace_self(selfinfo *s, const new_release *r)
         DeleteFileW(nexe);
         DeleteFileW(ndat);
         hl_log("update: not installed, the current files stay");
-    } else hl_log("update: mod %s installed%s in %s", r->version, r->stub ? " with a new exe" : "", hl_u8(data_file(s)));
+    } else hl_log("update: mod %s installed%s, %s", r->version, r->stub ? " with a new exe" : "", hl_u8(data_file(s)));
     unlock_files(m);
     return ok;
 }
