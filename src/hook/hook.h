@@ -3,6 +3,7 @@
 #include <windows.h>
 
 /* IAT hook: in module `mod`, replace the import of dll!func by `repl`.
+ * func can be an ordinal too: MAKEINTRESOURCEA(n).
  * *orig receives the original target (only set when a patch was made).
  * Returns the number of slots patched (0 = module does not import it). */
 int hl_iat_hook(HMODULE mod, const char *dll, const char *func, void *repl, void **orig);
@@ -33,7 +34,7 @@ void *hl_vfs_override_proc(HMODULE mod, const char *name);
 /* browser.c: serverbrowser.dll can be unloaded while its threads still wait for an answer from the internet. */
 void hl_browser_init(void);
 int hl_browser_hook(HMODULE m);   /* returns #slots patched; 0 for any other module */
-int hl_browser_unload(HMODULE m); /* before FreeLibrary; 0 = its threads do not end, do not unload it */
+void hl_browser_unload(HMODULE m); /* before FreeLibrary: ends the threads that still wait */
 
 /* The video settings as the engine keeps them (ScreenWidth, ScreenHeight, ScreenWindowed in the profile hive). */
 typedef struct { DWORD w, h, windowed; } hl_video;

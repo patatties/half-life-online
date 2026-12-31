@@ -302,7 +302,8 @@ static HMODULE WINAPI my_LoadLibraryExW(LPCWSTR n, HANDLE f, DWORD fl)
 
 static BOOL WINAPI my_FreeLibrary(HMODULE m)
 {
-    return hl_browser_unload(m) ? FreeLibrary(m) : TRUE;
+    hl_browser_unload(m);
+    return FreeLibrary(m);
 }
 
 static int hook_loader(HMODULE m)

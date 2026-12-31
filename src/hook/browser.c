@@ -29,7 +29,7 @@ typedef struct {
 
 static CRITICAL_SECTION g_cs;
 static HANDLE g_closing;
-static struct { HANDLE h; DWORD id; } g_threads[MAX_THREADS];
+static struct { HANDLE h; DWORD id; int net; } g_threads[MAX_THREADS];
 static int g_n;
 static HANDLE (WINAPI *o_CreateThread)(LPSECURITY_ATTRIBUTES, SIZE_T, LPTHREAD_START_ROUTINE, LPVOID, DWORD, LPDWORD);
 static int (WINAPI *o_connect)(SOCKET, const struct sockaddr *, int);
@@ -62,6 +62,7 @@ static HANDLE WINAPI my_CreateThread(LPSECURITY_ATTRIBUTES sa, SIZE_T stack, LPT
     drop_finished();
     if (g_n < MAX_THREADS && DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
         g_threads[g_n].h = copy;
+        g_threads[g_n].net = 0;
         g_threads[g_n++].id = tid;
     }
     LeaveCriticalSection(&g_cs);
@@ -70,12 +71,13 @@ static HANDLE WINAPI my_CreateThread(LPSECURITY_ATTRIBUTES sa, SIZE_T stack, LPT
     return h;
 }
 
+/* Is this one of its own threads? It also has one that stays (sockets); the DLL ends that one itself. */
 static int is_browser_thread(void)
 {
     DWORD id = GetCurrentThreadId();
     int i, r = 0;
     EnterCriticalSection(&g_cs);
-    for (i = 0; i < g_n; i++) if (g_threads[i].id == id) r = 1;
+    for (i = 0; i < g_n; i++) if (g_threads[i].id == id) r = g_threads[i].net = 1;
     LeaveCriticalSection(&g_cs);
     return r;
 }
@@ -184,31 +186,38 @@ int hl_browser_hook(HMODULE m)
     o_WSASetLastError = (void *)GetProcAddress(ws, "WSASetLastError");
     if (!o_CreateThread || !o_connect || !o_gethostbyname || !o_WSAGetLastError || !o_WSASetLastError) return 0;
     n += hl_iat_hook(m, "kernel32.dll", "CreateThread", (void *)my_CreateThread, NULL);
-    n += hl_iat_hook(m, "wsock32.dll", "connect", (void *)my_connect, NULL);
-    n += hl_iat_hook(m, "wsock32.dll", "gethostbyname", (void *)my_gethostbyname, NULL);
+    /* these two are imported by number: 4 = connect, 52 = gethostbyname */
+    n += hl_iat_hook(m, "wsock32.dll", MAKEINTRESOURCEA(4), (void *)my_connect, NULL);
+    n += hl_iat_hook(m, "wsock32.dll", MAKEINTRESOURCEA(52), (void *)my_gethostbyname, NULL);
     return n;
 }
 
-int hl_browser_unload(HMODULE m)
+/* How many of its threads that use the internet still run; stop = end them the hard way. */
+static int busy_threads(int stop)
+{
+    int i, n = 0;
+    EnterCriticalSection(&g_cs);
+    drop_finished();
+    for (i = 0; i < g_n; i++) {
+        if (!g_threads[i].net) continue;
+        n++;
+        if (stop) TerminateThread(g_threads[i].h, 0);
+    }
+    LeaveCriticalSection(&g_cs);
+    return n;
+}
+
+void hl_browser_unload(HMODULE m)
 {
     DWORD t0 = GetTickCount();
     int left, had;
-    if (!g_closing || !is_browser(m)) return 1;
-    EnterCriticalSection(&g_cs);
-    drop_finished();
-    had = left = g_n;
-    LeaveCriticalSection(&g_cs);
-    if (!had) return 1;
+    if (!g_closing || !is_browser(m) || !(had = left = busy_threads(0))) return;
     SetEvent(g_closing);
     while (left && GetTickCount() - t0 < 2000) {
         Sleep(5);
-        EnterCriticalSection(&g_cs);
-        drop_finished();
-        left = g_n;
-        LeaveCriticalSection(&g_cs);
+        left = busy_threads(0);
     }
+    if (left) busy_threads(1); /* as the DLL does with its own socket thread; anything is better than unloaded code */
     ResetEvent(g_closing);
-    hl_log("server browser: %d threads ended before the unload, %d still busy%s", had - left, left,
-           left ? "; the DLL stays loaded" : "");
-    return left == 0;
+    hl_log("server browser: %d waiting threads ended before the unload, %d stopped", had - left, left);
 }

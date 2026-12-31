@@ -26,9 +26,13 @@ int hl_iat_hook(HMODULE mod, const char *dll, const char *func, void *repl, void
         for (; oft->u1.AddressOfData; oft++, ft++) {
             IMAGE_IMPORT_BY_NAME *ibn;
             DWORD old;
-            if (IMAGE_SNAP_BY_ORDINAL(oft->u1.Ordinal)) continue;
-            ibn = (IMAGE_IMPORT_BY_NAME *)(base + oft->u1.AddressOfData);
-            if (strcmp((const char *)ibn->Name, func) != 0) continue;
+            if (IMAGE_SNAP_BY_ORDINAL(oft->u1.Ordinal)) {
+                if (!IS_INTRESOURCE(func) || IMAGE_ORDINAL(oft->u1.Ordinal) != (ULONG_PTR)func) continue;
+            } else {
+                if (IS_INTRESOURCE(func)) continue;
+                ibn = (IMAGE_IMPORT_BY_NAME *)(base + oft->u1.AddressOfData);
+                if (strcmp((const char *)ibn->Name, func) != 0) continue;
+            }
             if (!VirtualProtect(&ft->u1.Function, sizeof(void *), PAGE_READWRITE, &old)) continue;
             if ((void *)ft->u1.Function != repl) {
                 if (orig && !*orig) *orig = (void *)ft->u1.Function;
