@@ -3,7 +3,7 @@
 Mod voor de non-Steam Half-Life (KingSOFT "Half-Life - Non Steam", 2006): engine 1.1.2.0,
 build 3266, protocol 47. Geen Steam nodig.
 
-**Status: fase 7 (0.7.5) — VFS-repack, geen uitpakken meer.** Eén `Half-Life.exe` met de hele
+**Status: fase 7 (0.7.6) — VFS-repack, geen uitpakken meer.** Eén `Half-Life.exe` met de hele
 game erin: stub + mod-zip + **ruwe vanilla-data** + index + trailer. Wat er werkt:
 
 - bij start: self-update via de GitHub-releases van deze repo (zip + stub, SHA-256 tegen
@@ -22,10 +22,12 @@ game erin: stub + mod-zip + **ruwe vanilla-data** + index + trailer. Wat er werk
 - opslaglaag: alle writes onder de game-map gaan naar `My Games\Half-Life/{config,saves,logs,cache}`
   (o.a. `config.cfg`, `SAVE\*`, logs, `platform\config`, qconsole), het register
   `HKCU\Software\Valve\Half-Life` gaat naar `config\registry.hiv` (met de ValveKey);
-- versielabel klein in het hoofdmenu (`mod v0.7.5`, ook de effectieve versie als de mod uit de
+- versielabel klein in het hoofdmenu (`mod v0.7.6`, ook de effectieve versie als de mod uit de
   alleen-lezen-cache draait), via een aangepaste `GameMenu.res`;
 - venster: `config/launcher.ini` (`mode=windowed|fullscreen|borderless`, `width=`, `height=`,
-  `fps_max=`; ook 21:9/ultrawide zoals 3440x1440), of `--windowed/--fullscreen/--width N/--height N`;
+  `fps_max=`; ook 21:9/ultrawide zoals 3440x1440), of `--windowed/--fullscreen/--width N/--height N`.
+  Een andere resolutie of full screen in de video-opties van de game zelf werkt ook en komt in
+  `launcher.ini`, dus de keuze blijft staan. Een venster zo groot als het scherm is `borderless`;
 - testmodus: `--test` = windowed 1280x720, geluid uit, geen input-capture, geen venster/melding,
   automatisch sluiten na 300 s (`--quit-after <s>`), eigen profiel `My Games/Half-Life-test`;
   `--dry-run` logt alleen het commando, `--no-update` slaat de update-check over,
@@ -79,6 +81,11 @@ Uitvoer in `..\work\build\out\`: `half-life-online-<versie>.zip`, `half-life-rep
   updater up to 0.7.4 still writes the stub and the data as one exe; the first start of the new stub splits them by
   a rename (`move_data_out` in `src/repack/stub.c`), without a copy or a download. Where that is not possible
   (read-only folder, a disk without hard links) the game keeps starting from the one big exe.
+
+- **0.7.6: video options.** For another video mode `hl.exe` unloads the file system DLL and the engine and loads them
+  again in the same process. `dllmain.c` therefore forgets unloaded modules and hooks the new copies, also when they
+  come back at the same address, and follows the new window. `browser.c` ends the server browser's waiting threads
+  before that DLL is unloaded.
 
 ## Licentie
 
