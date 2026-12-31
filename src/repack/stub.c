@@ -38,8 +38,8 @@
 
 enum { EXIT_BAD_BIN = 5, EXIT_UNPACK = 6, EXIT_SELF = 7, EXIT_HOOK = 8 };
 
-#define API_TIMEOUT_MS 3000
-#define DL_TIMEOUT_MS  30000
+#define SUMS_TIMEOUT_MS 9000 /* a whole answer; a server that says nothing gets 3 s */
+#define DL_TIMEOUT_MS   120000
 #define MAX_ZIP_BYTES  (64u << 20)
 #define MAX_STUB_BYTES (16u << 20)
 #define MAX_INDEX_BYTES (64u << 20)
@@ -690,6 +690,7 @@ static int load_pending(const wchar_t *mygames, pending_mod *p)
 
 static int url_allowed(const char *url, const char *test_base)
 {
+    if (hl_update_knows(url)) return 1; /* from the signed list */
     if (test_base) return strncmp(url, test_base, strlen(test_base)) == 0;
     return strncmp(url, k_dl_prefix, strlen(k_dl_prefix)) == 0;
 }
@@ -733,14 +734,15 @@ typedef struct {
     size_t stub_len;
 } new_release;
 
-static int fetch_update(const char *cur_version, new_release *r)
+static int fetch_update(const char *cur_version, const wchar_t *mygames, new_release *r)
 {
     char api[300], *test_base = NULL, envbuf[256], want[65], got[65], swant[65];
-    unsigned char *body = NULL, *sums = NULL;
-    size_t blen, slen;
+    unsigned char *sums = NULL;
+    char *body = NULL;
+    wchar_t cache[MAX_PATH];
+    size_t slen;
     hl_release rel;
     hl_semver cur, latest;
-    int st;
     memset(r, 0, sizeof *r);
 #ifdef HLMOD_DEV_HOOKS
     if (GetEnvironmentVariableA("HLMOD_UPDATE_API", envbuf, sizeof envbuf) > 0 && envbuf[0]) {
@@ -757,13 +759,13 @@ static int fetch_update(const char *cur_version, new_release *r)
 #endif
     snprintf(api, sizeof api, "%s%s", test_base ? test_base : "https://api.github.com", k_repo_path);
     if (!hl_semver_parse(cur_version, &cur)) { hl_log("update: bad current version %s", cur_version); return 0; }
-    st = hl_http_get(api, API_TIMEOUT_MS, 1, 1 << 20, &body, &blen);
-    if (st != 200) {
-        hl_log("update: no answer from the release API (%s) - starting with the current mod %s",
-               st ? "HTTP error" : "offline", cur_version);
+    _snwprintf(cache, MAX_PATH, L"%ls\\cache", mygames);
+    cache[MAX_PATH - 1] = 0;
+    if (!hl_update_feed(cache, api, &body)) {
+        hl_log("update: no answer from the update list or GitHub - starting with the current mod %s", cur_version);
         return 0;
     }
-    if (!hl_release_parse((const char *)body, &rel) || !hl_semver_parse(rel.tag, &latest)) {
+    if (!hl_release_parse(body, &rel) || !hl_semver_parse(rel.tag, &latest)) {
         hl_log("update: latest release has no usable tag/zip/checksums.txt");
         free(body);
         return 0;
@@ -779,13 +781,13 @@ static int fetch_update(const char *cur_version, new_release *r)
         hl_log("update: asset URL outside the allowed prefix, refusing");
         return 0;
     }
-    if (hl_http_get(rel.sums_url, API_TIMEOUT_MS * 3, 0, 1 << 20, &sums, &slen) != 200 ||
+    if (!hl_update_file(rel.sums_url, SUMS_TIMEOUT_MS, 1 << 20, &sums, &slen) ||
         !hl_checksums_find((const char *)sums, rel.zip_name, want)) {
         hl_log("update: checksums.txt missing or without %s, refusing", rel.zip_name);
         free(sums);
         return 0;
     }
-    if (hl_http_get(rel.zip_url, DL_TIMEOUT_MS, 0, MAX_ZIP_BYTES, &r->zip, &r->zip_len) != 200) {
+    if (!hl_update_file(rel.zip_url, DL_TIMEOUT_MS, MAX_ZIP_BYTES, &r->zip, &r->zip_len)) {
         hl_log("update: download of %s failed", rel.zip_name);
         free(sums);
         return 0;
@@ -801,7 +803,7 @@ static int fetch_update(const char *cur_version, new_release *r)
     if (rel.stub_url[0]) {
         int bad = 0;
         if (!hl_checksums_find((const char *)sums, rel.stub_name, swant) ||
-            hl_http_get(rel.stub_url, DL_TIMEOUT_MS, 0, MAX_STUB_BYTES, &r->stub, &r->stub_len) != 200 ||
+            !hl_update_file(rel.stub_url, DL_TIMEOUT_MS, MAX_STUB_BYTES, &r->stub, &r->stub_len) ||
             !hl_sha256_hex(r->stub, r->stub_len, got) || strcmp(got, swant) != 0) {
             hl_log("update: new stub %s missing from checksums.txt, not downloaded or bad hash - NOT installing",
                    rel.stub_name);
@@ -1188,7 +1190,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 
     if (no_update || updated || dry_run) {
         hl_log("update: skipped (%s)", updated ? "just updated" : dry_run ? "dry run" : "--no-update / HLMOD_NO_UPDATE");
-    } else if (fetch_update(cur_version, &rel)) {
+    } else if (fetch_update(cur_version, mygames, &rel)) {
         if (replace_self(&s, &rel)) {
             wchar_t re[8192];
             int k;

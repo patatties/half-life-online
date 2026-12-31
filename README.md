@@ -5,7 +5,7 @@ build 3266, protocol 47. Geen Steam nodig.
 
 **Status: fase 7 (0.7.6) — VFS-repack, geen uitpakken meer.** Wat er werkt:
 
-- bij start: self-update via de GitHub-releases van deze repo (zip + stub, SHA-256 tegen
+- bij start: self-update, eerst via de ondertekende updatelijst en anders via de GitHub-releases van deze repo (zip + stub, SHA-256 tegen
   `checksums.txt`, in-place vervangen; alleen-lezen map -> `cache/update/`);
 - de stub pakt alleen de **loader-subset** uit (root-bestanden, `gldrv`, alle `*.dll`; ± 25 MB)
   plus de mod-zip naar `%TEMP%\Half-Life-online` (± 0,14 s) en ruimt die na afloop (ook na een
@@ -46,7 +46,7 @@ TwoFly-integratie is getest op 0.7.1 (kaart, versie, PLAY, HOST met `+hostname`,
 | `src/repack/` | stub `Half-Life.exe` (`stub.c`), formaat v3 (`classic_format.h`), pack/verify-tool `hlrepack.c` |
 | `src/hook/` | `hlmod_hook.dll`: VFS-laag + registry-redirect (`vfs.c`), archief-lezer (`hlarc.c`), IAT-hooks (`iat.c`), injectie/DPI/testguards (`dllmain.c`) |
 | `src/core/` | gedeelde hulpcode (My Games-map, logging, SHA-256, semver, JSON, zip) |
-| `src/launcher/` | `updater.c`: http, mappen, zip uitpakken |
+| `src/launcher/` | `updater.c`: http, mappen, zip uitpakken; `updates.cpp` + `updatelist.h`: eerst de ondertekende lijst, dan GitHub |
 | `src/res/` | icoon, manifest, versie-info |
 | `game/hlmod/` | de gamemap (`liblist.gam`, `autoexec.cfg`) |
 | `twofly.json` | manifest voor TwoFly |
@@ -71,7 +71,11 @@ Uitvoer in `..\work\build\out\`: `half-life-online-<versie>.zip`, `half-life-rep
   dus ook een nieuwe patch-versie.
 - `HLMOD_UPDATE_API` (lokale http-testserver in plaats van de GitHub API) wordt alleen in een
   **dev-build** meegecompileerd (`.\build.ps1` zonder `-Release`, define `HLMOD_DEV_HOOKS`).
-  Een `-Release`-stub/hook negeert de variabele en gebruikt altijd GitHub.
+  Een `-Release`-stub/hook negeert de variabele. Hetzelfde geldt voor `HLMOD_TEST_UPDATES`, `HLMOD_TEST_UPDATES_KEY`,
+  `HLMOD_TEST_UPDATES_GITHUB` en `HLMOD_TEST_UNREACHABLE` (zie `updatelist.h`).
+- `python tests/test_updates.py` (na een dev-build): de lijst, GitHub, geen van beide, verkeerde handtekening of bestand,
+  een lager nummer, een half bestand en servers die niets zeggen, tegen een server op deze pc.
+- Na elke GitHub-release: de release ook op de updatelijst zetten. Tot dan zien spelers hem hooguit een dag later.
 - De stub accepteert een nieuwe stub alleen als het echt een PE-image is (MZ + `PE\0\0`,
   geldige COFF/optional header en section-tabel); anders wordt de hele update geweigerd.
 - **0.7.5: signed.** `build.ps1 -Release` signs the stub and `hlmod_hook.dll` before packing. The installed

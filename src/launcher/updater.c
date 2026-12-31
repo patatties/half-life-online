@@ -20,8 +20,9 @@
 #define HL_W2(x) L##x
 #define WIDEN(x) HL_W2(x)
 
-#define API_TIMEOUT_MS 3000       /* AGENTS 6.1: ~3 s */
-#define DL_TIMEOUT_MS  30000
+#define STEP_TIMEOUT_MS 3000      /* resolve, connect, send, receive: each */
+#define API_TIMEOUT_MS 5000       /* a whole answer */
+#define DL_TIMEOUT_MS  120000
 #define MAX_API_BYTES  (1 << 20)
 #define MAX_ZIP_BYTES  (256 << 20)
 
@@ -31,7 +32,7 @@ static const char *k_dl_prefix = "https://github.com/patatties/half-life-online/
 /* ------------------------------------------------------------ http --- */
 
 /* Returns HTTP status, or 0 on network failure. *out is malloc'd. */
-int hl_http_get(const char *url8, int timeout_ms, int accept_json, size_t maxlen,
+int hl_http_get(const char *url8, int budget_ms, int accept_json, size_t maxlen,
                     unsigned char **out, size_t *outlen)
 {
     wchar_t url[1024], host[256], path[1024];
@@ -40,7 +41,7 @@ int hl_http_get(const char *url8, int timeout_ms, int accept_json, size_t maxlen
     int status = 0;
     size_t cap = 0, len = 0;
     unsigned char *buf = NULL;
-    DWORD sz, got;
+    DWORD sz, got, t0 = GetTickCount();
 
     *out = NULL;
     *outlen = 0;
@@ -54,7 +55,7 @@ int hl_http_get(const char *url8, int timeout_ms, int accept_json, size_t maxlen
     s = WinHttpOpen(L"hlmod-updater/" WIDEN(HLMOD_VERSION), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!s) goto done;
-    WinHttpSetTimeouts(s, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+    WinHttpSetTimeouts(s, STEP_TIMEOUT_MS, STEP_TIMEOUT_MS, STEP_TIMEOUT_MS, STEP_TIMEOUT_MS);
     c = WinHttpConnect(s, host, uc.nPort, 0);
     if (!c) goto done;
     r = WinHttpOpenRequest(c, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
@@ -78,7 +79,13 @@ int hl_http_get(const char *url8, int timeout_ms, int accept_json, size_t maxlen
     for (;;) {
         {
             unsigned char tmp[16384];
-            if (!WinHttpReadData(r, tmp, sizeof tmp, &got)) { status = 0; break; }
+            DWORD there = 0;
+            if (GetTickCount() - t0 > (DWORD)budget_ms) { status = 0; break; }
+            /* only what is there: a read of a full buffer waits for all of it, and a server that sends a byte now and
+             * then would get past the budget */
+            if (!WinHttpQueryDataAvailable(r, &there)) { status = 0; break; }
+            got = 0;
+            if (there && !WinHttpReadData(r, tmp, there < sizeof tmp ? there : sizeof tmp, &got)) { status = 0; break; }
             if (got == 0) break;
             if (len + got + 1 > maxlen) { status = 0; break; }
             if (len + got + 1 > cap) {

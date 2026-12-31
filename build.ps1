@@ -78,6 +78,7 @@ $h = @"
 Write-Host "version: $full"
 
 # ---- compile ---------------------------------------------------------------
+$cxx = Join-Path $llvm 'bin\i686-w64-mingw32-clang++.exe'
 $common = @('-O2', '-Wall', '-Wextra', '-Wno-unused-parameter', '-D_WIN32_WINNT=0x0A00', '-DUNICODE', '-D_UNICODE',
             "-I$gen", "-I$root\src\core", "-I$root\src\launcher", "-I$root\src\repack")
 # HLMOD_UPDATE_API (local test API override) is a dev-only hook; never compile
@@ -95,10 +96,13 @@ try {
     Run $rc @('-I', $gen, '-I', $root, '-DHLMOD_HOOK_DLL', '-O', 'coff', 'src\res\hlmod.rc', (Join-Path $objdir 'hook.res.o'))
 } finally { Pop-Location }
 
+Run $cxx ($common + @('-std=c++17', '-fno-exceptions', '-fno-rtti', '-Wno-unknown-pragmas', '-Wno-unused-function', '-c',
+    '-o', (Join-Path $objdir 'updates.o'), "$root\src\launcher\updates.cpp"))
 $stub = Join-Path $build 'stub\Half-Life.exe'
 New-Item -ItemType Directory -Force (Split-Path $stub) | Out-Null
-Run $cc ($common + @('-municode', '-mwindows', '-static', '-s', '-o', $stub,
-    "$root\src\repack\stub.c", "$root\src\launcher\updater.c", (Join-Path $objdir 'stub.res.o')) + $core +
+Run $cxx ($common + @('-municode', '-mwindows', '-static', '-s', '-o', $stub, '-x', 'c',
+    "$root\src\repack\stub.c", "$root\src\launcher\updater.c") + $core +
+    @('-x', 'none', (Join-Path $objdir 'updates.o'), (Join-Path $objdir 'stub.res.o')) +
     @('-lcabinet', '-lwinhttp', '-lgdi32', '-luser32') + $sys)
 Run $cc ($common + @('-shared', '-static', '-s', '-o', (Join-Path $stage 'hlmod\hlmod_hook.dll'),
     "$root\src\hook\dllmain.c", "$root\src\hook\vfs.c", "$root\src\hook\hlarc.c", "$root\src\hook\iat.c", "$root\src\hook\browser.c", (Join-Path $objdir 'hook.res.o')) + $core +
