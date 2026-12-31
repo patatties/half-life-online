@@ -101,7 +101,7 @@ Run $cc ($common + @('-municode', '-mwindows', '-static', '-s', '-o', $stub,
     "$root\src\repack\stub.c", "$root\src\launcher\updater.c", (Join-Path $objdir 'stub.res.o')) + $core +
     @('-lcabinet', '-lwinhttp', '-lgdi32', '-luser32') + $sys)
 Run $cc ($common + @('-shared', '-static', '-s', '-o', (Join-Path $stage 'hlmod\hlmod_hook.dll'),
-    "$root\src\hook\dllmain.c", "$root\src\hook\vfs.c", "$root\src\hook\hlarc.c", "$root\src\hook\iat.c", (Join-Path $objdir 'hook.res.o')) + $core +
+    "$root\src\hook\dllmain.c", "$root\src\hook\vfs.c", "$root\src\hook\hlarc.c", "$root\src\hook\iat.c", "$root\src\hook\browser.c", (Join-Path $objdir 'hook.res.o')) + $core +
     @('-lpsapi', '-lgdi32', '-luser32') + $sys)
 Run $cc ($common + @('-static', '-s', '-o', (Join-Path $build 'hlrepack.exe'),
     "$root\src\repack\hlrepack.c") + $core + $sys)

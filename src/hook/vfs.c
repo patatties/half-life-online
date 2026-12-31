@@ -811,6 +811,25 @@ static HKEY hive(void)
     return g_hive_key;
 }
 
+int hl_vfs_video(hl_video *v)
+{
+    static const char *const name[4] = { "ScreenWidth", "ScreenHeight", "ScreenWindowed", "CrashInitializingVideoMode" };
+    DWORD d[4] = { 0, 0, 0, 0 };
+    HKEY k;
+    int i, ok = 1;
+    if (!g_hive_key || !p_RegOpenKeyExA ||
+        p_RegOpenKeyExA(g_hive_key, "Software\\Valve\\Half-Life\\Settings", 0, KEY_READ, &k) != ERROR_SUCCESS) return 0;
+    for (i = 0; i < 4; i++) {
+        DWORD type = 0, n = sizeof(DWORD);
+        if ((RegQueryValueExA(k, name[i], NULL, &type, (BYTE *)&d[i], &n) != ERROR_SUCCESS || type != REG_DWORD) && i < 3) ok = 0;
+    }
+    RegCloseKey(k);
+    v->w = d[0];
+    v->h = d[1];
+    v->windowed = d[2];
+    return !ok || !v->w || !v->h ? 0 : d[3] ? 1 : 2;
+}
+
 static HKEY reg_root(HKEY root, LPCSTR sub)
 {
     HKEY h;

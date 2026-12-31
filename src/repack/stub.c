@@ -1086,6 +1086,18 @@ static int temp_loader_dir(wchar_t out[MAX_PATH])
     return 1;
 }
 
+/* Can the screen show this size? A size that was chosen on another screen would stop the engine in full screen. */
+static int screen_has_mode(int w, int h)
+{
+    DEVMODEW d;
+    DWORD i;
+    memset(&d, 0, sizeof d);
+    d.dmSize = sizeof d;
+    for (i = 0; EnumDisplaySettingsW(NULL, i, &d); i++)
+        if ((int)d.dmPelsWidth == w && (int)d.dmPelsHeight == h) return 1;
+    return i == 0; /* no list at all: leave it to the engine */
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 {
     int argc = 0, i, no_update = 0, updated = 0, dry_run = 0, have_pending, verify = 0, extract_only = 0;
@@ -1288,6 +1300,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         if (ch < 200) ch = 200;
         if (cw > 7680) cw = 7680;
         if (ch > 4320) ch = 4320;
+        if (cmode == 0 && !screen_has_mode(cw, ch)) {
+            hl_log("config: this screen has no full screen %dx%d; using its own size", cw, ch);
+            cw = GetSystemMetrics(SM_CXSCREEN);
+            ch = GetSystemMetrics(SM_CYSCREEN);
+        }
     }
     if (fpm > 0) {
         wchar_t nb[32];

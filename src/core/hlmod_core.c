@@ -692,3 +692,20 @@ int hl_settings_cfg(const hl_settings *s, int refresh, const char *user, char *o
     }
     return 1;
 }
+
+char *hl_ini_set(const char *text, const char *key, const char *value)
+{
+    const char *p = strstr(text, key), *rest; /* the same search as the stub does */
+    size_t n = strlen(text), cap = n + strlen(key) + strlen(value) + 2;
+    char *out = (char *)malloc(cap);
+    if (!out) return NULL;
+    if (!p) {
+        snprintf(out, cap, "%s%s%s%s", text, n && !strchr(" \t\r\n", text[n - 1]) ? " " : "", key, value);
+        return out;
+    }
+    p += strlen(key);
+    rest = p + strspn(p, " ");
+    rest += strcspn(rest, " \t\r\n;");
+    snprintf(out, cap, "%.*s%s%s", (int)(p - text), text, value, rest);
+    return out;
+}

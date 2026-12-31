@@ -14,6 +14,7 @@
 #include <mmsystem.h>
 #include <psapi.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "hlmod_common.h"
 #include "hlmod_core.h"
@@ -208,28 +209,38 @@ static void hook_module(HMODULE m)
     if (m == GetModuleHandleW(NULL) && g_test && g_instance[0])
         hl_iat_hook(m, "kernel32.dll", "CreateMutexA", (void *)my_CreateMutexA, NULL);
     v = hl_vfs_hook_module(m);
-    e = 0;
+    e = hl_browser_hook(m);
     if (g_test || g_no_input) i = hook_input(m);
     if (g_mute) a = hook_audio(m);
-    if (l || v || i || a || e) hl_log("hook: %s: loader %d, file/reg %d, input %d, audio %d, engine %d", hl_u8(name), l, v, i, a, e);
+    if (l || v || i || a || e) hl_log("hook: %s: loader %d, file/reg %d, input %d, audio %d, browser %d", hl_u8(name), l, v, i, a, e);
 }
 
 static void hook_new_modules(void)
 {
-    HMODULE mods[MAX_SEEN];
+    HMODULE mods[MAX_SEEN], pin;
     DWORD need = 0;
-    unsigned i, j, n;
+    unsigned i, j, k, n;
     if (!EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &need)) return;
     n = need / sizeof(HMODULE);
     if (n > MAX_SEEN) n = MAX_SEEN;
     EnterCriticalSection(&g_mod_cs);
+    /* Forget what was unloaded. For another video mode hl.exe unloads the file system and the engine and loads them
+     * again, mostly at the same address: such a new copy has no hooks yet. */
+    for (j = k = 0; j < (unsigned)g_seen_n; j++) {
+        for (i = 0; i < n && mods[i] != g_seen[j]; i++) {}
+        if (i < n) g_seen[k++] = g_seen[j];
+    }
+    g_seen_n = (int)k;
     for (i = 0; i < n; i++) {
         int seen = 0;
         if (mods[i] == g_self) continue;
         for (j = 0; j < (unsigned)g_seen_n; j++) if (g_seen[j] == mods[i]) { seen = 1; break; }
         if (seen) continue;
+        /* the game can unload it at this very moment: hold it while its imports are changed */
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)mods[i], &pin)) continue;
         if (g_seen_n < MAX_SEEN) g_seen[g_seen_n++] = mods[i];
         hook_module(mods[i]);
+        FreeLibrary(pin);
     }
     LeaveCriticalSection(&g_mod_cs);
 }
@@ -266,28 +277,38 @@ static HMODULE WINAPI my_LoadLibraryA(LPCSTR n)
 {
     wchar_t w[1024];
     if (n && MultiByteToWideChar(CP_ACP, 0, n, -1, w, 1024)) materialize_for_load(w);
+    hook_new_modules(); /* first: what is gone may come back at the same address */
     { HMODULE m = o_LoadLibraryA(n); DWORD e = GetLastError(); if (m) hook_new_modules(); SetLastError(e); return m; }
 }
 static HMODULE WINAPI my_LoadLibraryW(LPCWSTR n)
 {
     materialize_for_load(n);
+    hook_new_modules();
     { HMODULE m = o_LoadLibraryW(n); DWORD e = GetLastError(); if (m) hook_new_modules(); SetLastError(e); return m; }
 }
 static HMODULE WINAPI my_LoadLibraryExA(LPCSTR n, HANDLE f, DWORD fl)
 {
     wchar_t w[1024];
     if (n && MultiByteToWideChar(CP_ACP, 0, n, -1, w, 1024)) materialize_for_load(w);
+    hook_new_modules();
     { HMODULE m = o_LoadLibraryExA(n, f, fl); DWORD e = GetLastError(); if (m) hook_new_modules(); SetLastError(e); return m; }
 }
 static HMODULE WINAPI my_LoadLibraryExW(LPCWSTR n, HANDLE f, DWORD fl)
 {
     materialize_for_load(n);
+    hook_new_modules();
     { HMODULE m = o_LoadLibraryExW(n, f, fl); DWORD e = GetLastError(); if (m) hook_new_modules(); SetLastError(e); return m; }
+}
+
+static BOOL WINAPI my_FreeLibrary(HMODULE m)
+{
+    return hl_browser_unload(m) ? FreeLibrary(m) : TRUE;
 }
 
 static int hook_loader(HMODULE m)
 {
     int n = 0;
+    n += hl_iat_hook(m, "kernel32.dll", "FreeLibrary", (void *)my_FreeLibrary, NULL);
     n += hl_iat_hook(m, "kernel32.dll", "LoadLibraryA", (void *)my_LoadLibraryA, NULL);
     n += hl_iat_hook(m, "kernel32.dll", "LoadLibraryW", (void *)my_LoadLibraryW, NULL);
     n += hl_iat_hook(m, "kernel32.dll", "LoadLibraryExA", (void *)my_LoadLibraryExA, NULL);
@@ -296,49 +317,125 @@ static int hook_loader(HMODULE m)
     return n;
 }
 
-/* Borderless (launcher.ini mode=borderless, HLMOD_BORDERLESS=1): after the engine
- * has made its window, drop the frame and put it on the desktop size. */
-static HWND g_own_hwnd;
-
-static BOOL CALLBACK find_own_proc(HWND h, LPARAM l)
+/* ---- the game window ----
+ * Borderless (launcher.ini mode=borderless, HLMOD_BORDERLESS=1): drop the frame and use the whole screen. The engine
+ * sets style and size itself while it starts, so this looks again until it stays.
+ * Another resolution or full screen in the game's own video options: the engine stops and starts again inside this
+ * process and makes a new window. Its settings are then the player's choice. That goes into launcher.ini, where the
+ * stub finds it at the next start, but only once the new mode is up: a mode that does not work is not kept. */
+static BOOL CALLBACK find_game_window(HWND h, LPARAM l)
 {
     DWORD pid = 0;
-    (void)l;
+    wchar_t cls[16];
     GetWindowThreadProcessId(h, &pid);
-    if (pid == GetCurrentProcessId() && IsWindowVisible(h) && GetWindow(h, GW_OWNER) == NULL) {
-        g_own_hwnd = h;
+    if (pid == GetCurrentProcessId() && IsWindowVisible(h) && GetClassNameW(h, cls, 16) && !wcscmp(cls, L"Valve001")) {
+        *(HWND *)l = h;
         return FALSE;
     }
     return TRUE;
 }
 
-static DWORD WINAPI borderless_thread(LPVOID arg)
+static int env_int(const wchar_t *name)
 {
-    wchar_t flag[8];
-    int i;
-    (void)arg;
-    if (GetEnvironmentVariableW(L"HLMOD_BORDERLESS", flag, 8) == 0 || flag[0] != L'1') return 0;
-    for (i = 0; i < 300; i++) {
-        g_own_hwnd = NULL;
-        EnumWindows(find_own_proc, 0);
-        if (g_own_hwnd) break;
+    wchar_t b[32];
+    DWORD n = GetEnvironmentVariableW(name, b, 32);
+    return n > 0 && n < 32 ? _wtoi(b) : 0;
+}
+
+static int whole_screen(const hl_video *v)
+{
+    return v->windowed && (int)v->w == GetSystemMetrics(SM_CXSCREEN) && (int)v->h == GetSystemMetrics(SM_CYSCREEN);
+}
+
+static void save_video(const hl_video *v)
+{
+    static const char *const key[3] = { "mode=", "width=", "height=" };
+    wchar_t path[MAX_PATH], tmp[MAX_PATH];
+    char text[4096], val[3][16], *t;
+    int i, ok, borderless = whole_screen(v); /* 0x0 = the size of the screen, whatever that is next time */
+    DWORD n = 0;
+    HANDLE f;
+    if (!g_mygames[0]) return;
+    snprintf(val[0], 16, "%s", !v->windowed ? "fullscreen" : borderless ? "borderless" : "windowed");
+    snprintf(val[1], 16, "%lu", borderless ? 0 : v->w);
+    snprintf(val[2], 16, "%lu", borderless ? 0 : v->h);
+    _snwprintf(path, MAX_PATH, L"%ls\\config\\launcher.ini", g_mygames);
+    _snwprintf(tmp, MAX_PATH, L"%ls\\config\\launcher.ini.new", g_mygames);
+    path[MAX_PATH - 1] = tmp[MAX_PATH - 1] = 0;
+    f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        ok = ReadFile(f, text, sizeof text - 1, &n, NULL) && n < sizeof text - 1;
+        CloseHandle(f);
+        if (!ok) { hl_log("video: cannot read launcher.ini; the choice is not kept"); return; }
+    }
+    text[n] = 0;
+    t = _strdup(text);
+    for (i = 0; t && i < 3; i++) {
+        char *u = hl_ini_set(t, key[i], val[i]);
+        free(t);
+        t = u;
+    }
+    if (!t) return;
+    f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    ok = f != INVALID_HANDLE_VALUE && WriteFile(f, t, (DWORD)strlen(t), &n, NULL) && n == strlen(t);
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    for (i = 0; ok && !MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING); i++) { /* a sync client can hold it a moment */
+        if (i == 9) ok = 0;
         Sleep(100);
     }
-    if (!g_own_hwnd) { hl_log("borderless: no window found"); return 0; }
-    {
-        int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
-        wchar_t wb[32];
-        LONG_PTR st;
-        if (GetEnvironmentVariableW(L"HLMOD_SCR_W", wb, 32) > 0 && _wtoi(wb) > 0) sw = _wtoi(wb);
-        if (GetEnvironmentVariableW(L"HLMOD_SCR_H", wb, 32) > 0 && _wtoi(wb) > 0) sh = _wtoi(wb);
-        st = GetWindowLongPtrW(g_own_hwnd, GWL_STYLE);
-        st &= ~(LONG_PTR)(WS_OVERLAPPEDWINDOW | WS_POPUPWINDOW);
-        st |= WS_POPUP | WS_VISIBLE;
-        SetWindowLongPtrW(g_own_hwnd, GWL_STYLE, st);
-        SetWindowPos(g_own_hwnd, HWND_TOP, 0, 0, sw, sh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-        hl_log("borderless: window at 0,0 %dx%d", sw, sh);
+    if (ok) hl_log("video: kept for the next start: %s %lux%lu", val[0], v->w, v->h);
+    else hl_log("video: cannot write launcher.ini (%lu); the choice is not kept", GetLastError());
+    free(t);
+}
+
+static DWORD WINAPI window_thread(LPVOID arg)
+{
+    hl_video last, now;
+    HWND cur = NULL, h;
+    int borderless = env_int(L"HLMOD_BORDERLESS") == 1, fresh = 0, tries = 0;
+    int bw = env_int(L"HLMOD_SCR_W"), bh = env_int(L"HLMOD_SCR_H");
+    DWORD since = 0;
+    (void)arg;
+    last.w = (DWORD)bw;
+    last.h = (DWORD)bh;
+    last.windowed = (DWORD)env_int(L"HLMOD_SCR_WIN");
+    for (;; Sleep(100)) {
+        h = NULL;
+        if (cur && IsWindow(cur) && IsWindowVisible(cur)) h = cur;
+        else EnumWindows(find_game_window, (LPARAM)&h);
+        if (!h) continue;
+        if (h != cur) {
+            if (cur && hl_vfs_video(&now) && memcmp(&now, &last, sizeof now)) {
+                borderless = whole_screen(&now);
+                bw = GetSystemMetrics(SM_CXSCREEN);
+                bh = GetSystemMetrics(SM_CYSCREEN);
+            }
+            cur = h;
+            fresh = 1;
+            tries = 0;
+            since = GetTickCount();
+        }
+        /* 480x640 is what hl.exe writes when a mode fails (it mixes the two up): nobody chose that */
+        if (fresh && GetTickCount() - since >= 1000 && hl_vfs_video(&now) == 2) {
+            fresh = 0;
+            if (memcmp(&now, &last, sizeof now) && !(now.w == 480 && now.h == 640)) {
+                last = now;
+                save_video(&now);
+            }
+        }
+        if (borderless && tries < 20 && !IsIconic(cur)) {
+            LONG_PTR st = GetWindowLongPtrW(cur, GWL_STYLE);
+            RECT r;
+            if (!GetWindowRect(cur, &r) ||
+                (!(st & WS_CAPTION) && !r.left && !r.top && r.right == bw && r.bottom == bh)) continue;
+            tries++;
+            st &= ~(LONG_PTR)(WS_OVERLAPPEDWINDOW | WS_POPUPWINDOW);
+            st |= WS_POPUP | WS_VISIBLE;
+            SetWindowLongPtrW(cur, GWL_STYLE, st);
+            SetWindowPos(cur, HWND_TOP, 0, 0, bw, bh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+            hl_log("borderless: window at 0,0 %dx%d", bw, bh);
+        }
     }
-    return 0;
 }
 
 static DWORD WINAPI scan_thread(LPVOID arg)
@@ -381,6 +478,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         g_self = inst;
         DisableThreadLibraryCalls(inst);
         InitializeCriticalSection(&g_mod_cs);
+        hl_browser_init();
         get_env(L"HLMOD_TEST", flag, 8);
         g_test = flag[0] == L'1';
         get_env(L"HLMOD_NO_INPUT_CAPTURE", flag, 8);
@@ -436,7 +534,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 
         t = CreateThread(NULL, 0, scan_thread, NULL, 0, NULL);
         if (t) CloseHandle(t);
-        t = CreateThread(NULL, 0, borderless_thread, NULL, 0, NULL);
+        t = CreateThread(NULL, 0, window_thread, NULL, 0, NULL);
         if (t) CloseHandle(t);
     }
     return TRUE;

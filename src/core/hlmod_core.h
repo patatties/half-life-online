@@ -149,6 +149,10 @@ int hl_settings_cfg(const hl_settings *s, int refresh, const char *user, char *o
  * with a map loaded. '#' = comment. Returns 1 for a command line. */
 int hl_script_line(const char *line, int *from_level, double *t, char *cmd, size_t cap);
 
+/* Text of launcher.ini with the value of one key ("width=") replaced, or the key added at the end. Everything else
+ * stays as it is. malloc'ed, NULL = no memory. */
+char *hl_ini_set(const char *text, const char *key, const char *value);
+
 #ifdef __cplusplus
 }
 #endif

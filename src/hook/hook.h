@@ -30,6 +30,16 @@ int hl_vfs_serving(void);
 int hl_vfs_guard_module(HMODULE m);
 void *hl_vfs_override_proc(HMODULE mod, const char *name);
 
+/* browser.c: serverbrowser.dll can be unloaded while its threads still wait for an answer from the internet. */
+void hl_browser_init(void);
+int hl_browser_hook(HMODULE m);   /* returns #slots patched; 0 for any other module */
+int hl_browser_unload(HMODULE m); /* before FreeLibrary; 0 = its threads do not end, do not unload it */
+
+/* The video settings as the engine keeps them (ScreenWidth, ScreenHeight, ScreenWindowed in the profile hive). */
+typedef struct { DWORD w, h, windowed; } hl_video;
+/* 0 = not known, 1 = the engine is still busy with this mode (CrashInitializingVideoMode), 2 = the mode is up. */
+int hl_vfs_video(hl_video *v);
+
 /* Hooks hw.dll only (returns 0 for any other module). */
 
 #endif
