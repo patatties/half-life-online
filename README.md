@@ -3,17 +3,15 @@
 Mod voor de non-Steam Half-Life (KingSOFT "Half-Life - Non Steam", 2006): engine 1.1.2.0,
 build 3266, protocol 47. Geen Steam nodig.
 
-**Status: fase 7 (0.7.6) — VFS-repack, geen uitpakken meer.** Eén `Half-Life.exe` met de hele
-game erin: stub + mod-zip + **ruwe vanilla-data** + index + trailer. Wat er werkt:
+**Status: fase 7 (0.7.6) — VFS-repack, geen uitpakken meer.** Wat er werkt:
 
 - bij start: self-update via de GitHub-releases van deze repo (zip + stub, SHA-256 tegen
-  `checksums.txt`, in-place vervangen; alleen-lezen map -> `cache/update/`); de vanilla-data in
-  de exe blijft bij een update staan;
+  `checksums.txt`, in-place vervangen; alleen-lezen map -> `cache/update/`);
 - de stub pakt alleen de **loader-subset** uit (root-bestanden, `gldrv`, alle `*.dll`; ± 25 MB)
   plus de mod-zip naar `%TEMP%\Half-Life-online` (± 0,14 s) en ruimt die na afloop (ook na een
   crash: volgende start) weer op. Geen `cache\game` meer in `My Games`;
 - de vanilla wordt **niet uitgepakt**: `hlmod_hook.dll` serveert alle bestands-I/O rechtstreeks
-  uit de exe (`src/hook/hlarc.c`, VFS): `CreateFileA/W`, `ReadFile`, `SetFilePointer(Ex)`,
+  (`src/hook/hlarc.c`, VFS): `CreateFileA/W`, `ReadFile`, `SetFilePointer(Ex)`,
   `GetFileSize(Ex)`, `GetFileInformationByHandle`, `CloseHandle`, `CreateFileMappingA/W`,
   `MapViewOfFile(Ex)`, `UnmapViewOfFile`, `GetFileAttributesA/W/ExA/ExW`, `FindFirstFileA/W/ExW`,
   `FindNextFileA/W`, `FindClose`, `CreateDirectoryA/W`, plus de CRT-route via `ucrtbase` en de
@@ -89,4 +87,4 @@ Uitvoer in `..\work\build\out\`: `half-life-online-<versie>.zip`, `half-life-rep
 
 ## Licentie
 
-MIT (zie `LICENSE`). Bevat geen bestanden van Valve of Half-Life; die zitten in de lokale repack.
+MIT (zie `LICENSE`). Bevat geen bestanden van Valve of Half-Life.
