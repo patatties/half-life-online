@@ -3,7 +3,7 @@
 Mod voor de non-Steam Half-Life (KingSOFT "Half-Life - Non Steam", 2006): engine 1.1.2.0,
 build 3266, protocol 47. Geen Steam nodig.
 
-**Status: fase 7 (0.7.6) — VFS-repack, geen uitpakken meer.** Wat er werkt:
+**Status: fase 7 (0.7.7) — VFS-repack, geen uitpakken meer.** Wat er werkt:
 
 - bij start: self-update, eerst via de ondertekende updatelijst en anders via de GitHub-releases van deze repo (zip + stub, SHA-256 tegen
   `checksums.txt`, in-place vervangen; alleen-lezen map -> `cache/update/`);
@@ -20,7 +20,7 @@ build 3266, protocol 47. Geen Steam nodig.
 - opslaglaag: alle writes onder de game-map gaan naar `My Games\Half-Life/{config,saves,logs,cache}`
   (o.a. `config.cfg`, `SAVE\*`, logs, `platform\config`, qconsole), het register
   `HKCU\Software\Valve\Half-Life` gaat naar `config\registry.hiv` (met de ValveKey);
-- versielabel klein in het hoofdmenu (`mod v0.7.6`, ook de effectieve versie als de mod uit de
+- versielabel klein in het hoofdmenu (`mod v0.7.7`, ook de effectieve versie als de mod uit de
   alleen-lezen-cache draait), via een aangepaste `GameMenu.res`;
 - venster: `config/launcher.ini` (`mode=windowed|fullscreen|borderless`, `width=`, `height=`,
   `fps_max=`; ook 21:9/ultrawide zoals 3440x1440), of `--windowed/--fullscreen/--width N/--height N`.
