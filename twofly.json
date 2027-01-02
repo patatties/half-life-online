@@ -16,7 +16,7 @@
   "update": { "provider": "github-releases", "repo": "patatties/half-life-online" },
   "save_dir": "%DOCUMENTS%\\My Games\\Half-Life",
   "multiplayer": { "lan": true, "steam": false,
-    "host_args": { "lan": "-- +sv_lan 1 +maxplayers {n} +mp_teamplay {0|1} +map {map}" } },
+    "host_args": { "lan": "-- +sv_lan 1 +maxplayers {n} +map {map} +wait +wait +wait +mp_teamplay {0|1}" } },
   "extensions": {
     "schema": 1,
     "note": "Non-Steam mod (2005-build, build 3266, protocol 47). A signed starter and a mod DLL; there is no separate launcher. Steam is not used.",

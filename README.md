@@ -5,8 +5,9 @@ build 3266, protocol 47. Geen Steam nodig.
 
 **Status: fase 7 (0.7.8) — VFS-repack, geen uitpakken meer.** Wat er werkt:
 
-- LAN vanuit TwoFly: `Half-Life.exe -- +sv_lan 1 +maxplayers 8 +mp_teamplay 1 +mp_timelimit 15 +mp_fraglimit 25 +map bounce`.
-  Zet de spelregels vóór `+map`. Vanaf starter 0.7.8 komt de opdrachtregel niet meer in het startlog, ook niet bij een startfout:
+- LAN vanuit TwoFly: `Half-Life.exe -- +sv_lan 1 +maxplayers 8 +map bounce +wait +wait +wait +mp_teamplay 1 +mp_timelimit 15 +mp_fraglimit 25 +changelevel bounce`.
+  Build 3266 kent de spelregels pas na het laden van de kaart. Voor teamspel laadt `changelevel` daarna de teamregels.
+  Vanaf starter 0.7.8 komt de opdrachtregel niet meer in het startlog, ook niet bij een startfout:
   `+sv_password` en `+password` kunnen een wachtwoord bevatten.
 - bij start: self-update, eerst via de ondertekende updatelijst en anders via de GitHub-releases van deze repo (zip + stub, SHA-256 tegen
   `checksums.txt`, in-place vervangen; alleen-lezen map -> `cache/update/`);
