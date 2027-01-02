@@ -997,7 +997,7 @@ static int run_wait(wchar_t *cmd, const wchar_t *cwd, DWORD flags, const wchar_t
     memset(&si, 0, sizeof si);
     si.cb = sizeof si;
     if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, flags | CREATE_SUSPENDED, NULL, cwd, &si, &pi)) {
-        hl_log("CreateProcess failed (%lu): %s", GetLastError(), hl_u8(cmd));
+        hl_log("CreateProcess failed (%lu)", GetLastError());
         return 0;
     }
     if (hookdll && *hookdll) {
@@ -1384,7 +1384,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
                  L"See %ls\\logs\\stub.log", mygames);
         return EXIT_HOOK;
     }
-    hl_log("starting: %s (in %s)", hl_u8(cmd), hl_u8(ldir));
+    /* The command line may contain the server or join password. */
+    hl_log("starting hl.exe (in %s)", hl_u8(ldir));
     /* keep the log open while the game runs: run_wait logs the hook checks and the
      * clear error when the mod layer fails to come up. */
     close_self(&s);
